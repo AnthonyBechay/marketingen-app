@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { ProviderGlyph } from "@/components/provider-glyph";
 import { fillWeekFromQueueAction } from "../campaign/actions";
-import type { SocialProvider, TargetStatus } from "@prisma/client";
+import type { SocialProvider, TargetStatus } from "@/lib/generated/prisma/client";
 
 export type CalendarEvent = {
   id: string;

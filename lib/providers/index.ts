@@ -1,7 +1,7 @@
 // Provider registry. To add a new social network, write an adapter that
 // implements SocialProviderImpl and register it here.
 
-import type { SocialProvider as ProviderEnum } from "@prisma/client";
+import type { SocialProvider as ProviderEnum } from "@/lib/generated/prisma/client";
 import { instagramProvider } from "./instagram";
 import { linkedinProvider } from "./linkedin";
 import { tryGetCreds } from "./credentials";

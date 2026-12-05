@@ -2,10 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@/lib/generated/prisma/client";
 import { db } from "@/lib/db";
 import { requireProject } from "@/lib/auth";
-import { anthropic, ANTHROPIC_MODEL, extractJson } from "@/lib/anthropic";
+import { generateStructured } from "@/lib/anthropic";
 import { generateAiPost, type GenContext } from "@/lib/ai-post";
 import { renderAndUploadPost } from "@/lib/render";
 import { type Brand } from "@/lib/slides";
@@ -144,7 +144,7 @@ Audience: ${brand.audience}
 Pricing anchors: ${JSON.stringify(brand.anchors)}
 
 OUTPUT
-Return ONLY valid JSON, no markdown fences, no commentary. Schema:
+Fill in the response schema:
 {
   "name": "campaign name",
   "goal": "1-2 sentence goal",
@@ -167,18 +167,15 @@ Return ONLY valid JSON, no markdown fences, no commentary. Schema:
 
 Make the queue concrete and specific to the brand and brief — not generic.`;
 
-  const msg = await anthropic().messages.create({
-    model: ANTHROPIC_MODEL,
-    max_tokens: 4096,
-    system,
-    messages: [{ role: "user", content: `Brief:\n\n${brief}\n\nGenerate the full campaign JSON.` }],
-  });
-  const raw = msg.content[0]?.type === "text" ? msg.content[0].text : "";
   let parsed;
   try {
-    parsed = aiCampaignSchema.parse(JSON.parse(extractJson(raw)));
+    parsed = await generateStructured({
+      system,
+      user: `Brief:\n\n${brief}\n\nGenerate the full campaign.`,
+      schema: aiCampaignSchema,
+    });
   } catch (e) {
-    return { error: `Could not parse AI response: ${(e as Error).message}` };
+    return { error: `AI campaign builder failed: ${(e as Error).message}` };
   }
 
   await db.$transaction([
@@ -273,7 +270,7 @@ Propose ${targetCount} brand-new post ideas that:
 4. Are concrete and specific, not generic ("5 signs your business needs X" > "Tips for businesses").
 
 OUTPUT
-Return ONLY valid JSON, no markdown fences:
+Fill in the response schema:
 {
   "ideas": [
     {"topic": "...", "pillar": "matching pillar name", "format": "carousel|single|story|case-study", "notes": "1-sentence angle/hook hint"},
@@ -281,18 +278,15 @@ Return ONLY valid JSON, no markdown fences:
   ]
 }`;
 
-  const msg = await anthropic().messages.create({
-    model: ANTHROPIC_MODEL,
-    max_tokens: 2048,
-    system,
-    messages: [{ role: "user", content: `Generate ${targetCount} new ideas. Return JSON only.` }],
-  });
-  const raw = msg.content[0]?.type === "text" ? msg.content[0].text : "";
   let parsed;
   try {
-    parsed = aiSuggestSchema.parse(JSON.parse(extractJson(raw)));
+    parsed = await generateStructured({
+      system,
+      user: `Generate ${targetCount} new ideas.`,
+      schema: aiSuggestSchema,
+    });
   } catch (e) {
-    return { error: `Could not parse AI response: ${(e as Error).message}` };
+    return { error: `AI suggestions failed: ${(e as Error).message}` };
   }
 
   const max = await db.queueItem.aggregate({

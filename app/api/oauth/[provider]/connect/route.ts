@@ -10,7 +10,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { signState } from "@/lib/oauth-state";
 import { getProvider, providerEnabled } from "@/lib/providers";
 import { publicUrl } from "@/lib/public-origin";
-import type { SocialProvider } from "@prisma/client";
+import type { SocialProvider } from "@/lib/generated/prisma/client";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

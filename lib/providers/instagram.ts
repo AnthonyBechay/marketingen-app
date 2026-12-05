@@ -33,7 +33,7 @@
 //   - Poll until status_code == FINISHED
 //   - POST /{ig-user-id}/media_publish with creation_id
 
-import type { SocialConnection } from "@prisma/client";
+import type { SocialConnection } from "@/lib/generated/prisma/client";
 import type {
   AccountInfo,
   PublishInput,

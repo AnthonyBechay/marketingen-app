@@ -1,14 +1,18 @@
 import { z } from "zod";
-import { anthropic, ANTHROPIC_MODEL, extractJson } from "./anthropic";
-import { ICON_NAMES } from "./slides";
+import { generateStructured } from "./anthropic";
+import { ICON_NAMES, type Slide } from "./slides";
 
+// Schema Claude must follow (sent as a structured-output JSON schema).
+// Stats / feature tiles are objects here, not tuples: tuples aren't supported
+// by structured outputs and were a common cause of "invalid JSON" failures.
+// toRenderSlide() converts them to the tuple shape the renderer stores.
 const slideUnion = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("cover"),
     headline: z.string(),
     sub: z.string().optional(),
     badge: z.string().optional(),
-    stats: z.array(z.tuple([z.string(), z.string()])).optional(),
+    stats: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
     swipe: z.boolean().optional(),
     size: z.enum(["feed", "story"]).optional(),
   }),
@@ -57,23 +61,44 @@ const slideUnion = z.discriminatedUnion("type", [
     type: z.literal("feature_grid"),
     label: z.string(),
     headline: z.string(),
-    stats: z.array(z.tuple([z.string(), z.string(), z.string().optional()])).optional(),
-    features: z.array(z.tuple([z.string(), z.string(), z.boolean().optional()])).optional(),
+    stats: z
+      .array(z.object({ value: z.string(), label: z.string(), color: z.string().optional() }))
+      .optional(),
+    features: z
+      .array(z.object({ title: z.string(), description: z.string(), highlight: z.boolean().optional() }))
+      .optional(),
     swipe: z.boolean().optional(),
   }),
 ]);
 
+type AiSlide = z.infer<typeof slideUnion>;
+
 export const aiPostSchema = z.object({
-  name: z.string().min(2).max(80),
+  name: z.string(),
   pillar: z.string().optional(),
   topic: z.string(),
-  summary: z.string().default(""),
-  format: z.string().optional(),
+  summary: z.string(),
+  format: z.enum(["single", "carousel", "story", "case-study"]).optional(),
   caption: z.string(),
-  slides: z.array(slideUnion).min(1).max(10),
+  slides: z.array(slideUnion).min(1),
 });
 
-export type AiPost = z.infer<typeof aiPostSchema>;
+/** Convert the AI's object-shaped slide into the renderer's stored shape. */
+export function toRenderSlide(s: AiSlide): Slide {
+  if (s.type === "cover") {
+    return { ...s, stats: s.stats?.map((x) => [x.value, x.label] as [string, string]) };
+  }
+  if (s.type === "feature_grid") {
+    return {
+      ...s,
+      stats: s.stats?.map((x) => [x.value, x.label, x.color] as [string, string, string?]),
+      features: s.features?.map((f) => [f.title, f.description, f.highlight] as [string, string, boolean?]),
+    };
+  }
+  return s;
+}
+
+export type AiPost = Omit<z.infer<typeof aiPostSchema>, "slides"> & { slides: Slide[] };
 
 export type GenContext = {
   brand: {
@@ -158,22 +183,22 @@ MEMORY — RECENT POSTS (do NOT repeat these angles, slide structures, or hooks)
 ${recent}
 
 OUTPUT
-Return ONLY valid JSON, no markdown fences, no commentary. Schema:
+Fill in the response schema:
 
 {
-  "name": "post-N-short-slug",
+  "name": "short-kebab-slug (max 60 chars)",
   "pillar": "one of the content pillar names above",
   "topic": "one-line topic for the campaign log",
   "summary": "2 sentences describing what this post covers (for the campaign log)",
-  "format": "carousel | story | case-study",
-  "caption": "Caption — hook on line 1, 2-4 paragraphs, arrow CTA + hashtags. Reads well on Instagram and LinkedIn alike. Use \\n for newlines.",
+  "format": "single | carousel | story | case-study",
+  "caption": "Caption — hook on line 1, 2-4 paragraphs, arrow CTA + hashtags. Reads well on Instagram and LinkedIn alike.",
   "slides": [ <slide objects> ]
 }
 
 SLIDE TYPES
 
 cover — opening slide with big headline.
-  {"type":"cover", "headline":"Big bold headline (use <br>)", "sub":"optional", "badge":"optional like 'Just shipped'", "stats":[["$1K","Starting"]], "swipe":true, "size":"feed"}
+  {"type":"cover", "headline":"Big bold headline (use <br>)", "sub":"optional", "badge":"optional like 'Just shipped'", "stats":[{"value":"$1K","label":"Starting"}], "swipe":true, "size":"feed"}
   - size: "feed" (1080x1350) for carousels, "story" (1080x1920) for single-image posts.
   - Headline can use <span class="bl">blue</span> or <span class="gn">green</span>.
 
@@ -195,7 +220,7 @@ case_study — single block of body text under a label/headline.
   {"type":"case_study", "label":"The Problem", "headline":"...", "body":"... <strong style=\\"color:#fff;\\">white-bold emphasis</strong> ..."}
 
 feature_grid — 4 stats + 4 feature tiles.
-  {"type":"feature_grid", "label":"Results", "headline":"...", "stats":[["247","Items","#3b82f6"]], "features":[["Title","Description",false]]}
+  {"type":"feature_grid", "label":"Results", "headline":"...", "stats":[{"value":"247","label":"Items","color":"#3b82f6"}], "features":[{"title":"Title","description":"Description","highlight":false}]}
 
 FORMAT GUIDE — pick ONE based on the topic:
 - "single"     → 1 slide at 1080x1350 (4:5). One cover slide with "swipe":false. The standard feed post when you have ONE strong message and don't need a carousel. Includes stats if you have a number-driven hook.
@@ -207,7 +232,7 @@ GUIDELINES
 - Pick a content pillar that hasn't been used in the last 2-3 posts.
 - Vary slide-type composition from recent posts.
 - For "single": ALWAYS set "swipe":false on the cover. No other slides.
-- All JSON values must be valid strings — escape quotes as \\".
+- Slides: at most 10 (Instagram's carousel limit).
 `;
 }
 
@@ -220,15 +245,17 @@ export async function generateAiPost(
   if (queueMeta?.pillar) userMsg += `\n\nSuggested pillar: ${queueMeta.pillar}`;
   if (queueMeta?.format) userMsg += `\nSuggested format: ${queueMeta.format}`;
   if (queueMeta?.notes) userMsg += `\nNotes: ${queueMeta.notes}`;
-  userMsg += "\n\nGenerate one social post (works for Instagram + LinkedIn). Return JSON only.";
+  userMsg += "\n\nGenerate one social post (works for Instagram + LinkedIn).";
 
-  const resp = await anthropic().messages.create({
-    model: ANTHROPIC_MODEL,
-    max_tokens: 4096,
+  const post = await generateStructured({
     system: buildSystemPrompt(ctx),
-    messages: [{ role: "user", content: userMsg }],
+    user: userMsg,
+    schema: aiPostSchema,
   });
-  const raw = resp.content[0]?.type === "text" ? resp.content[0].text : "";
-  const json = extractJson(raw);
-  return aiPostSchema.parse(JSON.parse(json));
+  return {
+    ...post,
+    name: post.name.slice(0, 80),
+    // Instagram caps carousels at 10 images.
+    slides: post.slides.slice(0, 10).map(toRenderSlide),
+  };
 }

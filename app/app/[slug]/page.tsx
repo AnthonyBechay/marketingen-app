@@ -1,13 +1,14 @@
 import Link from "next/link";
 import {
   ArrowRight,
-  Layers,
-  Palette,
   Sparkles,
   AlertTriangle,
   Plug,
   CalendarDays,
+  CheckCircle2,
+  Circle,
 } from "lucide-react";
+import { getSetupStatus, type SetupStep } from "@/lib/setup-status";
 import { db } from "@/lib/db";
 import { requireProject } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
@@ -25,7 +26,8 @@ export default async function ProjectOverview({
   const { slug } = await params;
   const { project } = await requireProject(slug);
 
-  const [posted, drafts, queued, scheduled, connections, recent, upcoming] = await Promise.all([
+  const [setup, posted, drafts, queued, scheduled, connections, recent, upcoming] = await Promise.all([
+    getSetupStatus(project.id),
     db.post.count({ where: { projectId: project.id, status: "posted" } }),
     db.post.count({ where: { projectId: project.id, status: "draft" } }),
     db.queueItem.count({ where: { projectId: project.id } }),
@@ -49,41 +51,33 @@ export default async function ProjectOverview({
 
   return (
     <div className="space-y-10">
-      <ConnectionsStrip slug={slug} connections={connections} />
+      {!setup.complete && <SetupChecklist slug={slug} steps={setup.steps} />}
+
+      {connections.length > 0 && <ConnectionsStrip slug={slug} connections={connections} />}
 
       <section className="grid sm:grid-cols-4 gap-4">
         <Stat label="Posted" value={posted} />
         <Stat label="Scheduled" value={scheduled} />
         <Stat label="Drafts" value={drafts} />
-        <Stat label="In queue" value={queued} />
+        <Stat label="Ideas in queue" value={queued} />
       </section>
 
-      <section className="grid lg:grid-cols-2 gap-4">
-        <SetupCard
-          icon={Sparkles}
-          title="Generate a post"
-          body="Pull from queue or describe an idea. AI generates and renders the slides."
-          href={`/app/${slug}/generate`}
-        />
-        <SetupCard
-          icon={CalendarDays}
-          title="Calendar"
-          body="See scheduled and posted across all channels in one place."
-          href={`/app/${slug}/calendar`}
-        />
-        <SetupCard
-          icon={Layers}
-          title="Campaign"
-          body="Define content pillars, queue ideas, set tone rules. AI can help you build it."
-          href={`/app/${slug}/campaign`}
-        />
-        <SetupCard
-          icon={Palette}
-          title="Brand identity"
-          body="Set colors, logo, fonts, voice, and pricing anchors."
-          href={`/app/${slug}/brand`}
-        />
-      </section>
+      {setup.complete && (
+        <section className="grid lg:grid-cols-2 gap-4">
+          <SetupCard
+            icon={Sparkles}
+            title="Generate a post"
+            body="Pull the next idea from your queue or describe a new one."
+            href={`/app/${slug}/generate`}
+          />
+          <SetupCard
+            icon={CalendarDays}
+            title="Calendar"
+            body="See scheduled and posted content across all channels."
+            href={`/app/${slug}/calendar`}
+          />
+        </section>
+      )}
 
       {upcoming.length > 0 && (
         <section>
@@ -183,29 +177,6 @@ function ConnectionsStrip({
 }) {
   const errored = connections.find((c) => c.lastError);
 
-  if (connections.length === 0) {
-    return (
-      <div className="card-surface p-6">
-        <div className="flex items-start gap-4">
-          <div className="w-10 h-10 rounded-xl bg-secondary/60 border border-border flex items-center justify-center flex-shrink-0">
-            <Plug className="w-5 h-5 text-muted-foreground" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <h3 className="font-semibold mb-1">No social accounts connected</h3>
-            <p className="text-sm text-muted-foreground mb-4">
-              Connect Instagram or LinkedIn so you can publish — manually or on schedule.
-            </p>
-            <Button asChild>
-              <Link href={`/app/${slug}/connections`}>
-                <Plug className="w-4 h-4" /> Connect an account <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </Button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="card-surface p-5">
       <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -296,3 +267,58 @@ function SetupCard({
   );
 }
 
+
+function SetupChecklist({ slug, steps }: { slug: string; steps: SetupStep[] }) {
+  const done = steps.filter((s) => s.done).length;
+  const next = steps.find((s) => !s.done);
+  return (
+    <section className="card-surface p-6 border-accent/30">
+      <div className="flex items-start justify-between gap-4 mb-5">
+        <div>
+          <h2 className="font-semibold">Get set up</h2>
+          <p className="text-sm text-muted-foreground">
+            {done} of {steps.length} done. Work top to bottom; optional steps can wait.
+          </p>
+        </div>
+        <div className="w-32 h-1.5 rounded-full bg-secondary overflow-hidden mt-2">
+          <div className="h-full bg-accent" style={{ width: `${(done / steps.length) * 100}%` }} />
+        </div>
+      </div>
+      <ol className="space-y-1">
+        {steps.map((step) => {
+          const isNext = step === next;
+          return (
+            <li key={step.key}>
+              <Link
+                href={`/app/${slug}${step.path}`}
+                className={`flex items-start gap-3 rounded-lg p-3 -mx-3 hover:bg-secondary/40 ${isNext ? "bg-accent/[0.06]" : ""}`}
+              >
+                {step.done ? (
+                  <CheckCircle2 className="w-5 h-5 text-accent flex-shrink-0 mt-0.5" />
+                ) : (
+                  <Circle className="w-5 h-5 text-muted-foreground flex-shrink-0 mt-0.5" />
+                )}
+                <div className="flex-1 min-w-0">
+                  <div className={`text-sm font-medium ${step.done ? "text-muted-foreground line-through" : ""}`}>
+                    {step.title}
+                    {step.optional && !step.done && (
+                      <span className="ml-2 text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
+                        optional
+                      </span>
+                    )}
+                  </div>
+                  {!step.done && <p className="text-xs text-muted-foreground mt-0.5">{step.body}</p>}
+                </div>
+                {isNext && (
+                  <span className="text-xs text-accent whitespace-nowrap flex items-center gap-1 mt-0.5">
+                    Start <ArrowRight className="w-3 h-3" />
+                  </span>
+                )}
+              </Link>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}

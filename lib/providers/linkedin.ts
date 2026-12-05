@@ -13,7 +13,7 @@
 // docs are out of scope for v1. Stories are not supported by LinkedIn's
 // public API. We fall back to a text + first-image post for stories.
 
-import type { SocialConnection } from "@prisma/client";
+import type { SocialConnection } from "@/lib/generated/prisma/client";
 import type {
   AccountInfo,
   PublishInput,

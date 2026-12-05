@@ -1,10 +1,16 @@
-// Tiny helper used to gate admin-only features (e.g. the bechai.ai seed
-// button). The list is intentionally hardcoded — this is a personal
-// instance, not a SaaS with admin roles.
-const ADMIN_EMAILS = new Set([
-  "anthonybechay1@gmail.com",
-]);
+// Gate admin-only features (the /admin/oauth page). Set ADMIN_EMAILS
+// (comma-separated) in the environment; the owner's address is the fallback
+// so a missing env var never locks the owner out.
+const FALLBACK_ADMINS = ["anthonybechay1@gmail.com"];
+
+function adminEmails(): Set<string> {
+  const fromEnv = (process.env.ADMIN_EMAILS ?? "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return new Set(fromEnv.length ? fromEnv : FALLBACK_ADMINS);
+}
 
 export function isAdmin(email: string | null | undefined): boolean {
-  return !!email && ADMIN_EMAILS.has(email.toLowerCase());
+  return !!email && adminEmails().has(email.toLowerCase());
 }

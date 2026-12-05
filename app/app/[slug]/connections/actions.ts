@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import type { Prisma, SocialProvider } from "@prisma/client";
+import type { Prisma, SocialProvider } from "@/lib/generated/prisma/client";
 import { db } from "@/lib/db";
 import { requireProject } from "@/lib/auth";
 import { rollupPostStatus } from "@/lib/publish-post";

@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ProviderGlyph } from "@/components/provider-glyph";
 import { saveOAuthAppAction, deleteOAuthAppAction } from "./actions";
-import type { SocialProvider } from "@prisma/client";
+import type { SocialProvider } from "@/lib/generated/prisma/client";
 
 export function OAuthAppForm({
   provider,

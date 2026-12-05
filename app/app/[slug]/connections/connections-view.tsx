@@ -25,7 +25,7 @@ import {
   updateConnectionLabelAction,
 } from "./actions";
 import { formatDate } from "@/lib/utils";
-import type { SocialProvider } from "@prisma/client";
+import type { SocialProvider } from "@/lib/generated/prisma/client";
 
 export type ConnectionRow = {
   provider: SocialProvider;

@@ -8,7 +8,7 @@
 
 import { db } from "./db";
 import { getProvider } from "./providers";
-import type { Post, PostTarget, Prisma, SocialConnection } from "@prisma/client";
+import type { Post, PostTarget, Prisma, SocialConnection } from "@/lib/generated/prisma/client";
 
 export type PublishResult =
   | { ok: true; providerPostId: string; providerUrl: string | null }

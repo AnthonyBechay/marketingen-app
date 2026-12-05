@@ -10,3 +10,4 @@ README.md
 .vscode
 .idea
 docker-compose.yml
+lib/generated

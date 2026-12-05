@@ -1,9 +1,8 @@
 // Default values when a new project is created.
 // All values are intentionally NEUTRAL — no bechai-specific branding.
-// Users fill these in via the Brand editor (or click "Seed bechai.ai"
-// if they're the admin).
+// Users fill these in via the Brand editor.
 
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@/lib/generated/prisma/client";
 
 /**
  * Generate a placeholder SVG monogram from the project name's first letter.

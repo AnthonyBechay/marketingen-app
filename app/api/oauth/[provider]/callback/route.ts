@@ -8,7 +8,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { verifyState } from "@/lib/oauth-state";
 import { getProvider } from "@/lib/providers";
 import { publicUrl } from "@/lib/public-origin";
-import type { Prisma, SocialProvider } from "@prisma/client";
+import type { Prisma, SocialProvider } from "@/lib/generated/prisma/client";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

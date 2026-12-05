@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, Sparkles } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { requireProject } from "@/lib/auth";
 import { ProjectNav } from "./_components/project-nav";
 
@@ -23,8 +24,17 @@ export default async function ProjectLayout({
           >
             <ChevronLeft className="w-3 h-3" /> All projects
           </Link>
-          <h1 className="text-2xl font-bold tracking-tight">{project.name}</h1>
-          <p className="text-xs font-mono text-muted-foreground">/{project.slug}</p>
+          <div className="flex items-end justify-between gap-4">
+            <div className="min-w-0">
+              <h1 className="text-2xl font-bold tracking-tight truncate">{project.name}</h1>
+              <p className="text-xs font-mono text-muted-foreground">/{project.slug}</p>
+            </div>
+            <Button asChild>
+              <Link href={`/app/${slug}/generate`}>
+                <Sparkles className="w-4 h-4" /> New post
+              </Link>
+            </Button>
+          </div>
           <ProjectNav slug={slug} />
         </div>
       </div>

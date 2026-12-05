@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import type { SocialProvider } from "@prisma/client";
+import type { SocialProvider } from "@/lib/generated/prisma/client";
 
 export function ProviderGlyph({
   provider,

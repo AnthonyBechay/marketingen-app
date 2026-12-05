@@ -16,8 +16,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 #   instead of pnpm's default symlink-into-`.pnpm/` layout. Without this,
 #   the multi-stage `COPY --from=builder /app/node_modules/.prisma` later
 #   resolves to a missing path (everything lives under .pnpm/).
-# - The `postinstall` hook runs `prisma generate` and needs the schema.
-COPY package.json pnpm-lock.yaml .npmrc ./
+# - The `postinstall` hook runs `prisma generate` and needs the schema and
+#   prisma.config.ts (Prisma 7). The client is generated into lib/generated.
+COPY package.json pnpm-lock.yaml .npmrc prisma.config.ts ./
 COPY prisma ./prisma
 RUN pnpm install --frozen-lockfile --prod=false
 
@@ -34,7 +35,7 @@ RUN pnpm build
 
 # ─── Stage 2: Runtime ───────────────────────────────────────────
 # Microsoft Playwright runtime — Chromium + system deps preinstalled.
-FROM mcr.microsoft.com/playwright:v1.59.1-jammy AS runner
+FROM mcr.microsoft.com/playwright:v1.65.2-noble AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -48,8 +49,9 @@ COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 
-# Prisma schema + migrations.
+# Prisma schema + migrations + CLI config (read by `migrate deploy`).
 COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
 
 # Override the slim standalone node_modules with the full hoisted one
 # from the builder. We tried cherry-picking @prisma/, .prisma/, prisma/

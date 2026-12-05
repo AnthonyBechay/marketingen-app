@@ -5,7 +5,7 @@
 // All provider OAuth code goes through these helpers — no provider should
 // touch process.env directly anymore.
 
-import type { SocialProvider } from "@prisma/client";
+import type { SocialProvider } from "@/lib/generated/prisma/client";
 import { db } from "../db";
 
 export type OAuthCreds = {

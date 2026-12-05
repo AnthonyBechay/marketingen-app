@@ -2,7 +2,7 @@
 // the SocialProvider interface; the cron worker and the per-target publish
 // flow only ever talk to providers through these.
 
-import type { SocialConnection, SocialProvider as ProviderEnum } from "@prisma/client";
+import type { SocialConnection, SocialProvider as ProviderEnum } from "@/lib/generated/prisma/client";
 
 export type ProviderId = ProviderEnum; // "instagram" | "linkedin"
 

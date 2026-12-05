@@ -1,4 +1,4 @@
-# marketingen — multi-tenant Instagram post generator
+# marketingen — multi-tenant social post generator
 
 A self-hostable SaaS that turns ideas into branded Instagram carousels and stories. Each user manages multiple projects (one per brand). Each project has its own brand identity, campaign queue, and post history. Claude generates the post content; Playwright renders the slides; Cloudflare R2 stores the images.
 
@@ -80,7 +80,7 @@ This repo follows the same pattern as PropGroup and Mozuk: external Postgres on 
    |---|---|
    | `DATABASE_URL` | `postgresql://user:pw@your-hetzner-host:5432/marketingen` |
    | `ANTHROPIC_API_KEY` | `sk-ant-...` |
-   | `ANTHROPIC_MODEL` | `claude-sonnet-4-5` (optional, defaults to this) |
+   | `ANTHROPIC_MODEL` | optional, defaults to `claude-opus-5-5` (e.g. `claude-sonnet-5-5` for lower cost) |
    | `R2_ACCOUNT_ID` | your Cloudflare account id |
    | `R2_ACCESS_KEY_ID` | from the R2 token |
    | `R2_SECRET_ACCESS_KEY` | from the R2 token |
@@ -94,80 +94,56 @@ Subsequent pushes auto-deploy.
 
 ---
 
-## Instagram auto-publishing
+## Social publishing (Instagram + LinkedIn)
 
-Each project can be linked to one Instagram Business / Creator account
-through Meta's Graph API. Once connected, scheduled posts publish
-automatically and you also get a one-click "Post to IG now" button per post.
+Each project can connect Instagram Business/Creator accounts and LinkedIn
+profiles or pages on the **Connections** tab. Connected posts can be
+published right away or scheduled from the post page and the calendar.
 
-### One-time Meta app setup
+### One-time OAuth app setup
 
-1. Go to https://developers.facebook.com/apps and create a new app
-   (type: **Business**).
-2. Add the **Instagram Graph API** product to the app.
-3. In the app's **App Roles → Roles** add yourself as a developer (and any
-   other team members). While the app is in Development mode, only these
-   accounts can connect.
-4. Under **Use cases → Instagram → Customize**, request the scopes:
-   `instagram_basic`, `instagram_content_publish`, `pages_show_list`,
-   `pages_read_engagement`, `business_management`.
-5. Under **Settings → Basic**, copy the **App ID** and **App Secret**.
-6. Under **Facebook Login for Business → Settings → Valid OAuth Redirect URIs**,
-   add `https://YOUR-DOMAIN/api/instagram/callback`.
-7. The Instagram account you're connecting **must be a Business or Creator
-   account** and **linked to a Facebook Page**. If yours isn't, switch
-   it under Instagram → Settings → Account type.
+OAuth app credentials live in the database and are managed by an admin at
+**/admin/oauth** (admins = `ADMIN_EMAILS`). Env vars
+(`INSTAGRAM_APP_ID` / `INSTAGRAM_APP_SECRET` / `INSTAGRAM_REDIRECT_URI`,
+`LINKEDIN_CLIENT_ID` / `LINKEDIN_CLIENT_SECRET` / `LINKEDIN_REDIRECT_URI`)
+are only a fallback when no row exists.
 
-### Env vars
+- **Instagram**: Meta app with the *Instagram API with Instagram Login*
+  product. Use the Instagram app ID/secret from that product, and add
+  `https://YOUR-DOMAIN/api/oauth/instagram/callback` as a redirect URI.
+  The account must be Business or Creator; no Facebook Page needed.
+- **LinkedIn**: app with *Sign In with LinkedIn using OpenID Connect* and *Share on LinkedIn*;
+  redirect URI `https://YOUR-DOMAIN/api/oauth/linkedin/callback`. Set
+  `LINKEDIN_ENABLE_ORG_POSTING=true` only after LinkedIn approves the
+  Community Management API.
 
-| Var | Value |
-|---|---|
-| `META_APP_ID` | from app Settings → Basic |
-| `META_APP_SECRET` | from app Settings → Basic |
-| `META_REDIRECT_URI` | `https://YOUR-DOMAIN/api/instagram/callback` |
-| `SESSION_SECRET` | random 32+ char string (signs OAuth state) |
-| `CRON_SECRET` | random 32+ char string (auths the publish-scheduled cron) |
+Also set `SESSION_SECRET` (signs OAuth state) and `CRON_SECRET`.
 
 ### Scheduling cron
 
-The `/api/cron/publish-scheduled` endpoint scans for posts that are due
-(`status="scheduled"` AND `scheduledFor <= NOW()`), publishes each via
-the Graph API, and updates status. Schedule a job to hit it every minute.
+`/api/cron/publish-scheduled` publishes every post whose `scheduledFor`
+time has passed. Call it every minute.
 
-**In Coolify** (recommended):
+**In Coolify**: New Resource → **Scheduled Task**, schedule `* * * * *`,
+with the same `CRON_SECRET` env var and the command:
 
-1. New Resource → **Scheduled Task**
-2. Command:
-   ```
-   curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" \
-        https://YOUR-DOMAIN/api/cron/publish-scheduled
-   ```
-3. Schedule: `* * * * *` (every minute)
-4. Set the same `CRON_SECRET` env var on the task.
-
-**External cron** (alternative): cron-job.org is free and works well —
-add `?secret=$CRON_SECRET` to the URL or use the Authorization header.
+```
+curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" \
+     https://YOUR-DOMAIN/api/cron/publish-scheduled
+```
 
 ### What can be published
 
-| Format | API path | Notes |
+| Format | Instagram | Notes |
 |---|---|---|
-| `single` | IMAGE container | Single 1080×1350 feed post |
-| `carousel` | IMAGE children + CAROUSEL container | 2–10 slides; IG hard caps at 10 |
-| `case-study` | Same as carousel | Same flow with multiple slides |
-| `story` | STORIES container | Single image; no stickers/links via API |
+| `single` | IMAGE | One 1080×1350 feed post |
+| `carousel` / `case-study` | CAROUSEL | 2–10 slides; Instagram caps at 10 |
+| `story` | STORIES | One image; no stickers/links via API |
 
-Image URLs are fetched directly from your R2 public URL by Meta's
-servers, so R2 must remain publicly accessible (it already is).
-
-### Token lifecycle
-
-- After OAuth, we store a **long-lived (60-day) Page access token**.
-- Each publish attempt opportunistically refreshes the token if it has
-  less than 7 days left, so a steady cadence of posts keeps the
-  connection alive forever.
-- If the token expires anyway, the connection card on the project page
-  shows the error and a "Reconnect" button.
+Meta fetches images straight from `R2_PUBLIC_URL`, so the bucket must stay
+public. Instagram long-lived tokens (60 days) are refreshed automatically
+when a publish happens with less than 7 days left; an expired connection
+shows a **Reconnect** button.
 
 ---
 
@@ -180,7 +156,7 @@ For each post, the system prompt sent to Claude includes:
 3. **Last 8 published post summaries** (memory) so it picks an angle that hasn't been used.
 4. **The 7 slide-type schemas** + the icon library + brand-specific defaults.
 
-Claude returns a JSON post (`{name, caption, slides: [...]}`). The dispatcher in `lib/slides.ts` turns each slide spec into HTML, Playwright renders to PNG, and `lib/r2.ts` uploads. The post + slide URLs are persisted in `Post`.
+Claude returns a JSON post (`{name, caption, slides: [...]}`) through structured outputs, so the reply always matches the Zod schema in `lib/ai-post.ts`. The dispatcher in `lib/slides.ts` turns each slide spec into HTML, Playwright renders to PNG, and `lib/r2.ts` uploads. The post + slide URLs are persisted in `Post`.
 
 When pulled from the queue (`generateFromQueueAction`), the queue item is removed in the same transaction as the post creation — so a successful generate decrements the queue, a failure leaves it intact.
 
@@ -201,7 +177,6 @@ Cascade deletes wired everywhere — deleting a project nukes its brand, campaig
 
 ## Roadmap (good first PRs)
 
-- Drag-to-reorder for the queue UI
 - Edit a post's slides JSON in-app and re-render
 - Cron-mode for auto-generating from queue on a schedule
 - Per-user usage tracking and rate limiting

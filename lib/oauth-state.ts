@@ -1,7 +1,7 @@
 // Tiny HMAC helper for OAuth state — proves the callback's `state` param
 // originated from us and binds it to a specific user + project + provider.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { SocialProvider } from "@prisma/client";
+import type { SocialProvider } from "@/lib/generated/prisma/client";
 
 function secret() {
   const explicit = process.env.SESSION_SECRET;
