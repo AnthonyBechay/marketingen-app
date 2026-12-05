@@ -5,7 +5,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireProject } from "@/lib/auth";
 import { r2KeyForLogo, uploadObject } from "@/lib/r2";
-import { anthropic, ANTHROPIC_MODEL, extractJson } from "@/lib/anthropic";
+import { generateStructured } from "@/lib/anthropic";
 
 const colorsSchema = z.object({
   bg: z.string(),
@@ -132,13 +132,17 @@ const aiBrandFillSchema = z.object({
     .optional(),
   voice: z.string().optional(),
   audience: z.string().optional(),
-  anchors: z.record(z.string(), z.string()).optional(),
+  anchors: z.array(z.object({ key: z.string(), value: z.string() })).optional(),
   hashtagPool: z.array(z.string()).optional(),
   ctaDefault: z.string().optional(),
   rationale: z.string().optional(),
 });
 
-export type AiBrandFill = z.infer<typeof aiBrandFillSchema>;
+// anchors come back from the AI as [{key, value}] (structured outputs can't
+// express free-form records) and are handed to the form as a record.
+export type AiBrandFill = Omit<z.infer<typeof aiBrandFillSchema>, "anchors"> & {
+  anchors?: Record<string, string>;
+};
 
 export async function aiFillBrandAction(
   slug: string,
@@ -153,7 +157,7 @@ export async function aiFillBrandAction(
 
   const system = `You are a brand-identity assistant. Given a free-form vibe description for "${brand.name}", produce a complete brand-fill JSON.
 
-OUTPUT — return ONLY valid JSON, no markdown fences:
+OUTPUT — fill in the response schema:
 {
   "colors": {
     "bg": "#hex (the slide background — usually dark for legibility, but match the vibe)",
@@ -166,10 +170,10 @@ OUTPUT — return ONLY valid JSON, no markdown fences:
   },
   "voice": "2-4 sentence description of how the brand talks. Include things to AVOID.",
   "audience": "Who you're talking to: industry, role, region, what tools they use, what they care about.",
-  "anchors": {
-    "key_in_snake_case": "value with number ($1,000)",
+  "anchors": [
+    {"key": "key_in_snake_case", "value": "value with number ($1,000)"},
     ...4-6 entries with concrete numbers/value props if the vibe implies them
-  },
+  ],
   "hashtagPool": ["#Tag1", "#Tag2", ...8-12 relevant tags mixing branded + niche + region],
   "ctaDefault": "Short button copy ending with arrow →",
   "rationale": "1-2 sentence explanation of the choices for the user"
@@ -180,15 +184,20 @@ Pick ONLY hex colors that work together. The bg should give 7+ contrast ratio ag
 If the vibe doesn't imply pricing anchors or specific hashtags, still propose sensible defaults — the user can edit.`;
 
   try {
-    const msg = await anthropic().messages.create({
-      model: ANTHROPIC_MODEL,
-      max_tokens: 2048,
+    const parsed = await generateStructured({
       system,
-      messages: [{ role: "user", content: `Vibe:\n\n${vibe}\n\nGenerate the brand fill JSON.` }],
+      user: `Vibe:\n\n${vibe}\n\nGenerate the brand fill.`,
+      schema: aiBrandFillSchema,
+      maxTokens: 8000,
     });
-    const raw = msg.content[0]?.type === "text" ? msg.content[0].text : "";
-    const parsed = aiBrandFillSchema.parse(JSON.parse(extractJson(raw)));
-    return { ok: true, data: parsed };
+    const { anchors, ...rest } = parsed;
+    return {
+      ok: true,
+      data: {
+        ...rest,
+        anchors: anchors ? Object.fromEntries(anchors.map((a) => [a.key, a.value])) : undefined,
+      },
+    };
   } catch (e) {
     return { error: `AI fill failed: ${(e as Error).message}` };
   }

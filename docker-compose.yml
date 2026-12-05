@@ -28,7 +28,7 @@
 #                             access to /admin/oauth.
 #
 # Optional:
-#   ANTHROPIC_MODEL           Defaults to claude-sonnet-4-5.
+#   ANTHROPIC_MODEL           Optional. Defaults to claude-opus-5-5.
 #   LINKEDIN_API_VERSION      Override LinkedIn versioned API (YYYYMM).
 #                             Bump if LinkedIn retires the current one.
 #
@@ -56,7 +56,7 @@ services:
       # Core
       DATABASE_URL: '${DATABASE_URL}'
       ANTHROPIC_API_KEY: '${ANTHROPIC_API_KEY}'
-      ANTHROPIC_MODEL: '${ANTHROPIC_MODEL:-claude-sonnet-4-5}'
+      ANTHROPIC_MODEL: '${ANTHROPIC_MODEL:-}'
 
       # R2 storage
       R2_ACCOUNT_ID: '${R2_ACCOUNT_ID}'

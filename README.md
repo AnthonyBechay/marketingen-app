@@ -80,7 +80,7 @@ This repo follows the same pattern as PropGroup and Mozuk: external Postgres on 
    |---|---|
    | `DATABASE_URL` | `postgresql://user:pw@your-hetzner-host:5432/marketingen` |
    | `ANTHROPIC_API_KEY` | `sk-ant-...` |
-   | `ANTHROPIC_MODEL` | `claude-sonnet-4-5` (optional, defaults to this) |
+   | `ANTHROPIC_MODEL` | optional, defaults to `claude-opus-5-5` (e.g. `claude-sonnet-5-5` for lower cost) |
    | `R2_ACCOUNT_ID` | your Cloudflare account id |
    | `R2_ACCESS_KEY_ID` | from the R2 token |
    | `R2_SECRET_ACCESS_KEY` | from the R2 token |
@@ -180,7 +180,7 @@ For each post, the system prompt sent to Claude includes:
 3. **Last 8 published post summaries** (memory) so it picks an angle that hasn't been used.
 4. **The 7 slide-type schemas** + the icon library + brand-specific defaults.
 
-Claude returns a JSON post (`{name, caption, slides: [...]}`). The dispatcher in `lib/slides.ts` turns each slide spec into HTML, Playwright renders to PNG, and `lib/r2.ts` uploads. The post + slide URLs are persisted in `Post`.
+Claude returns a JSON post (`{name, caption, slides: [...]}`) through structured outputs, so the reply always matches the Zod schema in `lib/ai-post.ts`. The dispatcher in `lib/slides.ts` turns each slide spec into HTML, Playwright renders to PNG, and `lib/r2.ts` uploads. The post + slide URLs are persisted in `Post`.
 
 When pulled from the queue (`generateFromQueueAction`), the queue item is removed in the same transaction as the post creation — so a successful generate decrements the queue, a failure leaves it intact.
 
