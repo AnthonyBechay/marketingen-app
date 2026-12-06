@@ -43,7 +43,13 @@ export default async function CalendarPage({
     },
   });
 
-  const events: CalendarEvent[] = targets.map((t) => {
+  // Posts the user published themselves.
+  const manual = await db.manualPublication.findMany({
+    where: { post: { projectId: project.id }, postedAt: { gte: monthStart, lt: monthEnd } },
+    include: { post: { select: { id: true, topic: true, name: true, imageUrls: true } } },
+  });
+
+  const targetEvents: CalendarEvent[] = targets.map((t) => {
     const meta = getProvider(t.provider).meta;
     const date = t.postedAt ?? t.scheduledFor!;
     return {
@@ -60,6 +66,25 @@ export default async function CalendarPage({
       providerUrl: t.providerUrl,
     };
   });
+  const events: CalendarEvent[] = [
+    ...targetEvents,
+    ...manual.map((m) => {
+      const meta = getProvider(m.platform).meta;
+      return {
+        id: `manual-${m.id}`,
+        postId: m.postId,
+        postName: m.post.name,
+        topic: m.post.topic,
+        coverUrl: ((m.post.imageUrls as string[]) ?? [])[0] ?? null,
+        provider: m.platform,
+        providerName: meta.name,
+        providerColor: meta.color,
+        status: "posted" as const,
+        date: m.postedAt.toISOString(),
+        providerUrl: m.url,
+      };
+    }),
+  ];
 
   return (
     <div>

@@ -382,10 +382,11 @@ function LinkedInAuthorSelector({
       </select>
       {organizations.length === 0 && (
         <p className="text-xs text-muted-foreground">
-          Posting as a Company Page is disabled. To enable it, the site admin must:
-          {" "}1) get LinkedIn&apos;s Community Management API / Marketing Developer Platform approved,
-          {" "}2) set <code className="font-mono mx-1">LINKEDIN_ENABLE_ORG_POSTING=true</code> in the server env,
-          {" "}3) ask you to reconnect. Until then, posts go out as your personal profile.
+          No Company Pages found, so posts go out as your personal profile. To post as a Page:
+          {" "}1) the app needs LinkedIn&apos;s Community Management API approved,
+          {" "}2) the server needs <code className="font-mono mx-1">LINKEDIN_ENABLE_ORG_POSTING=true</code>,
+          {" "}3) your LinkedIn account must be a <strong>Super admin</strong> or <strong>Content admin</strong> of the Page,
+          {" "}4) then click Reconnect and approve the new permissions.
         </p>
       )}
     </div>

@@ -15,6 +15,7 @@ import { renderAndUploadPost, mapLimit } from "./render";
 import { normalizeFonts } from "./fonts";
 import { rollupPostStatus } from "./publish-post";
 import { slugify } from "./utils";
+import { loadIdeaHistory } from "./idea-memory";
 import type { Brand, Slide } from "./slides";
 import {
   generationRequestSchema,
@@ -63,15 +64,19 @@ export function toRenderBrand(brand: {
 }
 
 export async function loadGenerationContext(projectId: string): Promise<{ brand: Brand; ctx: GenContext }> {
-  const [brand, campaign, recentRows] = await Promise.all([
+  const [brand, campaign, recentRows, history] = await Promise.all([
     db.brand.findUnique({ where: { projectId } }),
     db.campaign.findUnique({ where: { projectId } }),
     db.post.findMany({
       where: { projectId, status: { not: "archived" } },
       orderBy: [{ postedAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
       take: 15,
-      include: { targets: { where: { status: "posted" }, select: { provider: true } } },
+      include: {
+        targets: { where: { status: "posted" }, select: { provider: true } },
+        manualPublications: { select: { platform: true } },
+      },
     }),
+    loadIdeaHistory(projectId),
   ]);
   if (!brand || !campaign) throw new Error("Brand or campaign missing");
 
@@ -102,8 +107,9 @@ export async function loadGenerationContext(projectId: string): Promise<{ brand:
       platform: p.platform,
       status: p.status,
       postedAt: p.postedAt?.toISOString() ?? null,
-      channels: Array.from(new Set(p.targets.map((t) => t.provider))),
+      channels: Array.from(new Set([...p.targets.map((t) => t.provider), ...p.manualPublications.map((m) => m.platform)])),
     })),
+    history,
   };
   return { brand: toRenderBrand(brand), ctx };
 }
@@ -240,7 +246,7 @@ export async function startGenerationJob({
 
   let count = req.count;
   if (req.source === "queue") {
-    const queued = await db.queueItem.count({ where: { projectId } });
+    const queued = await db.queueItem.count({ where: { projectId, status: "queued" } });
     if (queued === 0) return { error: "Your idea queue is empty. Add ideas in Campaign & ideas, or describe an idea." };
     count = Math.min(count, queued);
   }
@@ -292,7 +298,7 @@ async function runJob(jobId: string, userId: string, projectId: string, input: J
   let items: Item[];
   if (input.source === "queue") {
     const queue = await db.queueItem.findMany({
-      where: { projectId },
+      where: { projectId, status: "queued" },
       orderBy: { position: "asc" },
       take: input.count,
     });
@@ -317,7 +323,8 @@ async function runJob(jobId: string, userId: string, projectId: string, input: J
   // 2. Generate (2 at a time to stay friendly with rate limits and RAM).
   const tasks = items.flatMap((item, i) => input.platforms.map((platform) => ({ item, i, platform })));
   const topics = items.map((it) => it.angle ? `${it.idea.split("\n").pop()} (${it.angle})` : it.idea.slice(0, 120));
-  const doneQueueItems = new Set<string>();
+  // Queue item id -> first post made from it.
+  const doneQueueItems = new Map<string, string>();
 
   // Serialize progress writes so parallel workers don't overwrite each other.
   let progress = Promise.resolve();
@@ -363,7 +370,7 @@ async function runJob(jobId: string, userId: string, projectId: string, input: J
         jobId,
       });
       if (input.schedule) await scheduleForPlatform(projectId, postId, platform, input.schedule, i);
-      if (item.queueItemId) doneQueueItems.add(item.queueItemId);
+      if (item.queueItemId && !doneQueueItems.has(item.queueItemId)) doneQueueItems.set(item.queueItemId, postId);
       record(() => {
         postIds.push(postId);
         completed++;
@@ -379,9 +386,11 @@ async function runJob(jobId: string, userId: string, projectId: string, input: J
   });
   await progress;
 
-  // 3. Consume the queue items that produced at least one post.
-  if (doneQueueItems.size) {
-    await db.queueItem.deleteMany({ where: { id: { in: Array.from(doneQueueItems) }, projectId } });
+  // 3. Take the queue items that produced a post out of the queue. They are
+  // kept (status "used") so the idea memory still knows about them.
+  const closedAt = new Date();
+  for (const [id, postId] of doneQueueItems) {
+    await db.queueItem.updateMany({ where: { id, projectId }, data: { status: "used", postId, closedAt } });
   }
 
   await db.generationJob.update({

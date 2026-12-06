@@ -1,14 +1,21 @@
 import { db } from "@/lib/db";
 import { requireProject } from "@/lib/auth";
+import { loadIdeaHistory } from "@/lib/idea-memory";
 import { CampaignEditor } from "./campaign-editor";
 
 export default async function CampaignPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const { project } = await requireProject(slug);
-  const [campaign, queue] = await Promise.all([
+  const [campaign, queue, history] = await Promise.all([
     db.campaign.findUnique({ where: { projectId: project.id } }),
-    db.queueItem.findMany({ where: { projectId: project.id }, orderBy: { position: "asc" } }),
+    db.queueItem.findMany({ where: { projectId: project.id, status: "queued" }, orderBy: { position: "asc" } }),
+    loadIdeaHistory(project.id),
   ]);
+  const memory = {
+    posted: history.filter((h) => h.state === "posted").length,
+    upcoming: history.filter((h) => h.state === "draft" || h.state === "scheduled").length,
+    dismissed: history.filter((h) => h.state === "dismissed").length,
+  };
   if (!campaign) return null;
 
   return (
@@ -24,6 +31,7 @@ export default async function CampaignPage({ params }: { params: Promise<{ slug:
         slug={slug}
         initial={JSON.parse(JSON.stringify(campaign))}
         queue={JSON.parse(JSON.stringify(queue))}
+        memory={memory}
       />
     </div>
   );

@@ -24,7 +24,7 @@ export async function getSetupStatus(projectId: string): Promise<{ steps: SetupS
       select: { voice: true, audience: true, colors: true, logoImageUrl: true, domain: true },
     }),
     db.campaign.findUnique({ where: { projectId }, select: { goal: true } }),
-    db.queueItem.count({ where: { projectId } }),
+    db.queueItem.count({ where: { projectId, status: "queued" } }),
     db.socialConnection.count({ where: { projectId } }),
     db.post.count({ where: { projectId } }),
   ]);

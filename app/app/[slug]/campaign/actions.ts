@@ -7,6 +7,7 @@ import { requireProject } from "@/lib/auth";
 import { generateStructured } from "@/lib/anthropic";
 import { startGenerationJob } from "@/lib/generation";
 import { DEFAULT_OPTIONS } from "@/lib/generation-options";
+import { collectNovelIdeas, filterNovel, historyForPrompt, loadIdeaHistory } from "@/lib/idea-memory";
 
 const pillarSchema = z.object({ name: z.string(), description: z.string() });
 const campaignSchema = z.object({
@@ -46,8 +47,11 @@ export async function addQueueItemAction(slug: string, data: unknown) {
   await db.queueItem.create({
     data: { projectId: project.id, position: (max._max.position ?? 0) + 1, ...parsed.data },
   });
+  // Still added (the user asked for it), but tell them if it repeats history.
+  const history = await loadIdeaHistory(project.id);
+  const { rejected } = filterNovel([parsed.data.topic], history.filter((h) => h.state !== "queued" || h.topic !== parsed.data.topic), (t) => t);
   revalidatePath(`/app/${slug}/campaign`);
-  return { ok: true };
+  return { ok: true, similarTo: rejected[0]?.similarTo ?? null };
 }
 
 export async function updateQueueItemAction(slug: string, id: string, data: unknown) {
@@ -62,9 +66,13 @@ export async function updateQueueItemAction(slug: string, id: string, data: unkn
   return { ok: true };
 }
 
+/** Remove an idea from the queue. It's kept as "dismissed" so the AI won't suggest it again. */
 export async function deleteQueueItemAction(slug: string, id: string) {
   const { project } = await requireProject(slug);
-  await db.queueItem.deleteMany({ where: { id, projectId: project.id } });
+  await db.queueItem.updateMany({
+    where: { id, projectId: project.id, status: "queued" },
+    data: { status: "dismissed", closedAt: new Date() },
+  });
   revalidatePath(`/app/${slug}/campaign`);
   return { ok: true };
 }
@@ -73,7 +81,7 @@ export async function deleteQueueItemAction(slug: string, id: string) {
 export async function moveQueueItemAction(slug: string, id: string, direction: "up" | "down") {
   const { project } = await requireProject(slug);
   const items = await db.queueItem.findMany({
-    where: { projectId: project.id },
+    where: { projectId: project.id, status: "queued" },
     orderBy: { position: "asc" },
     select: { id: true, position: true },
   });
@@ -127,8 +135,12 @@ const aiCampaignSchema = z.object({
 
 export async function aiBuildCampaignAction(slug: string, brief: string) {
   const { project } = await requireProject(slug);
-  const brand = await db.brand.findUnique({ where: { projectId: project.id } });
+  const [brand, history] = await Promise.all([
+    db.brand.findUnique({ where: { projectId: project.id } }),
+    loadIdeaHistory(project.id),
+  ]);
   if (!brand) return { error: "Brand not found" };
+  const past = history.filter((h) => h.state !== "queued");
 
   const system = `You are a marketing campaign strategist. Given a brand and a brief, produce a complete first social media campaign (Instagram + LinkedIn).
 
@@ -161,7 +173,8 @@ Fill in the response schema:
   ]
 }
 
-Make the queue concrete and specific to the brand and brief — not generic.`;
+Make the queue concrete and specific to the brand and brief — not generic.
+${past.length ? `\nIDEA MEMORY — what this brand already did. The new queue may build on these but must not repeat them:\n${historyForPrompt(past)}` : ""}`;
 
   let parsed;
   try {
@@ -173,6 +186,10 @@ Make the queue concrete and specific to the brand and brief — not generic.`;
   } catch (e) {
     return { error: `AI campaign builder failed: ${(e as Error).message}` };
   }
+
+  const { kept: queue } = filterNovel(parsed.queue, past, (q) => q.topic);
+  const startPos =
+    ((await db.queueItem.aggregate({ where: { projectId: project.id }, _max: { position: true } }))._max.position ?? -1) + 1;
 
   await db.$transaction([
     db.campaign.update({
@@ -187,25 +204,28 @@ Make the queue concrete and specific to the brand and brief — not generic.`;
         toneRules: parsed.toneRules,
       },
     }),
-    db.queueItem.deleteMany({ where: { projectId: project.id } }),
-    ...parsed.queue.map((item, i) =>
+    // The old queue is replaced, but its ideas stay in memory as dismissed.
+    db.queueItem.updateMany({
+      where: { projectId: project.id, status: "queued" },
+      data: { status: "dismissed", closedAt: new Date() },
+    }),
+    ...queue.map((item, i) =>
       db.queueItem.create({
-        data: { projectId: project.id, position: i, ...item },
+        data: { projectId: project.id, position: startPos + i, ...item },
       })
     ),
   ]);
 
   revalidatePath(`/app/${slug}/campaign`);
-  return { ok: true, count: parsed.queue.length };
+  return { ok: true, count: queue.length, skipped: parsed.queue.length - queue.length };
 }
 
 // ─── AI continuity helper — extends the queue with new ideas ───────
 //
-// Reads brand + campaign + ALL published posts + remaining queue, and asks
-// Claude to propose N new ideas that:
-//   - match the brand voice and pillars
-//   - extend / build continuity with what's already been posted
-//   - DON'T repeat existing topics in the queue or in published history
+// Reads brand + campaign + the whole idea memory (posted, generated, queued
+// and dismissed ideas; see lib/idea-memory.ts) and asks Claude for N new
+// ideas that build on the campaign without repeating anything. Repeats that
+// slip through are caught by a similarity check and replaced once.
 //
 // Appended to the bottom of the queue (positions after the current max).
 
@@ -222,25 +242,18 @@ const aiSuggestSchema = z.object({
 
 export async function aiSuggestQueueItemsAction(slug: string, count: number = 5) {
   const { project } = await requireProject(slug);
-  const [brand, campaign, posts, queue] = await Promise.all([
+  if (!process.env.ANTHROPIC_API_KEY) return { error: "ANTHROPIC_API_KEY is not set on the server." };
+  const [brand, campaign, history] = await Promise.all([
     db.brand.findUnique({ where: { projectId: project.id } }),
     db.campaign.findUnique({ where: { projectId: project.id } }),
-    db.post.findMany({
-      where: { projectId: project.id },
-      orderBy: { createdAt: "desc" },
-      select: { topic: true, summary: true, pillar: true, format: true, status: true },
-      take: 50,
-    }),
-    db.queueItem.findMany({
-      where: { projectId: project.id },
-      orderBy: { position: "asc" },
-      select: { topic: true, pillar: true },
-    }),
+    loadIdeaHistory(project.id),
   ]);
   if (!brand || !campaign) return { error: "Brand or campaign missing" };
 
   const targetCount = Math.max(1, Math.min(15, count | 0));
   const pillars = (campaign.pillars as Array<{ name: string; description: string }>) ?? [];
+  const pillarUse = new Map<string, number>();
+  for (const h of history.slice(0, 30)) if (h.pillar) pillarUse.set(h.pillar, (pillarUse.get(h.pillar) ?? 0) + 1);
 
   const system = `You are a social content strategist for ${brand.name}.
 
@@ -249,41 +262,48 @@ Voice: ${brand.voice}
 Audience: ${brand.audience}
 Anchors: ${JSON.stringify(brand.anchors)}
 
-CAMPAIGN PILLARS:
-${pillars.map((p) => `  - ${p.name}: ${p.description}`).join("\n")}
+CAMPAIGN
+Name: ${campaign.name}
+Goal: ${campaign.goal || "(not set)"}
 
-PUBLISHED HISTORY (${posts.length} posts — do NOT repeat these angles, but build on them):
-${posts.map((p) => `  - [${p.pillar ?? "?"} / ${p.format ?? "?"} / ${p.status}] ${p.topic} — ${p.summary.slice(0, 120)}`).join("\n") || "  (none yet)"}
+CAMPAIGN PILLARS (times used in the last 30 ideas):
+${pillars.map((p) => `  - ${p.name} (${pillarUse.get(p.name) ?? 0}): ${p.description}`).join("\n") || "  (none)"}
 
-ALREADY IN QUEUE (don't duplicate these):
-${queue.map((q) => `  - [${q.pillar ?? "?"}] ${q.topic}`).join("\n") || "  (empty)"}
+IDEA MEMORY
+${historyForPrompt(history)}
 
 TASK
-Propose ${targetCount} brand-new post ideas that:
-1. Build CONTINUITY with what's already published (e.g. follow-ups, deeper dives, sequels, "part 2" angles, customer-aware reactions to recent posts).
-2. Rotate across content pillars proportionally — don't lean only on the most-used one.
-3. Mix formats: roughly 40% carousel, 25% single (normal feed post), 25% story, 10% case-study. Use the format that fits the topic best.
-4. Are concrete and specific, not generic ("5 signs your business needs X" > "Tips for businesses").
+Propose brand-new post ideas that:
+1. Stay inside this campaign's goal and pillars.
+2. Build CONTINUITY with what's already posted: follow-ups, deeper dives, sequels, "part 2" angles, new examples, a different format for a theme that worked.
+3. NEVER repeat a topic or angle from the idea memory above, including the queue and the rejected ideas. Same subject with a new angle is fine; same angle in new words is not.
+4. Favor the least-used pillars.
+5. Mix formats: roughly 40% carousel, 25% single (normal feed post), 25% story, 10% case-study. Use the format that fits the topic best.
+6. Are concrete and specific, not generic ("5 signs your business needs X" > "Tips for businesses").
+In "notes", say in one sentence the hook and, if it builds on an earlier post, which one.`;
 
-OUTPUT
-Fill in the response schema:
-{
-  "ideas": [
-    {"topic": "...", "pillar": "matching pillar name", "format": "carousel|single|story|case-study", "notes": "1-sentence angle/hook hint"},
-    ...
-  ]
-}`;
-
-  let parsed;
+  let result;
   try {
-    parsed = await generateStructured({
-      system,
-      user: `Generate ${targetCount} new ideas.`,
-      schema: aiSuggestSchema,
+    result = await collectNovelIdeas({
+      count: targetCount,
+      history,
+      getText: (i: z.infer<typeof aiSuggestSchema>["ideas"][number]) => i.topic,
+      ask: async (n, avoid) => {
+        const retry = avoid.length
+          ? `\n\nThese were too close to existing ideas, so replace them with genuinely new ones:\n${avoid.map((a) => `- "${a.topic}" (repeats "${a.similarTo}")`).join("\n")}`
+          : "";
+        const parsed = await generateStructured({
+          system,
+          user: `Generate ${n} new ideas.${retry}`,
+          schema: aiSuggestSchema,
+        });
+        return parsed.ideas;
+      },
     });
   } catch (e) {
     return { error: `AI suggestions failed: ${(e as Error).message}` };
   }
+  if (!result.ideas.length) return { error: "Every idea the AI came up with repeated an earlier one. Try again, or add a new pillar to the campaign." };
 
   const max = await db.queueItem.aggregate({
     where: { projectId: project.id },
@@ -292,7 +312,7 @@ Fill in the response schema:
   const startPos = (max._max.position ?? -1) + 1;
 
   await db.$transaction(
-    parsed.ideas.map((item, i) =>
+    result.ideas.map((item, i) =>
       db.queueItem.create({
         data: {
           projectId: project.id,
@@ -307,7 +327,7 @@ Fill in the response schema:
   );
 
   revalidatePath(`/app/${slug}/campaign`);
-  return { ok: true, count: parsed.ideas.length };
+  return { ok: true, count: result.ideas.length, skipped: result.rejected.length };
 }
 
 // ─── Fill week from queue ─────────────────────────────────────────────

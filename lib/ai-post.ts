@@ -7,6 +7,7 @@ import {
   type GenerationOptions,
   type PlatformId,
 } from "./generation-options";
+import { collectNovelIdeas, historyForPrompt, relatedIdeas, type IdeaEntry } from "./idea-memory";
 
 // Schema Claude must follow (sent as a structured-output JSON schema).
 // Stats / feature tiles are objects here, not tuples: tuples aren't supported
@@ -141,6 +142,8 @@ export type GenContext = {
     postedAt: string | null;
     channels: string[];
   }>;
+  /** Everything posted, generated, queued or dropped (see lib/idea-memory). */
+  history: IdeaEntry[];
 };
 
 // ─── Platform playbooks ────────────────────────────────────────
@@ -214,6 +217,14 @@ function buildSystemPrompt(ctx: GenContext, platform: PlatformId, o: GenerationO
         })
         .join("\n")
     : "  (none yet)";
+  const recentTopics = new Set(ctx.recent.map((r) => r.topic));
+  const older = ctx.history.filter((h) => !recentTopics.has(h.topic) && h.state !== "queued");
+  const olderText = older.length
+    ? older
+        .slice(0, 80)
+        .map((h) => `  - ${h.topic.replace(/\s+/g, " ").slice(0, 140)}${h.state === "dismissed" ? " (rejected)" : ""}`)
+        .join("\n")
+    : "";
   const hashtagCount = o.hashtags ?? PLATFORM_DEFAULTS[platform].hashtags;
   const emojis = o.emojis ?? PLATFORM_DEFAULTS[platform].emojis;
   const toneLine =
@@ -260,7 +271,7 @@ HASHTAG POOL: ${hashtags || "(empty)"}
 
 MEMORY — RECENT POSTS (do NOT repeat these angles, hooks or slide structures):
 ${recent}
-
+${olderText ? `\nOLDER TOPICS ALREADY COVERED OR REJECTED (don't rewrite these; if this post touches one, take a new angle or go deeper):\n${olderText}\n` : ""}
 SLIDE TYPES (text fields accept only <br>, <strong>, <em>, <span class="hl"> for the primary brand color and <span class="hl2"> for the secondary; no other HTML, no inline styles)
 - cover: {"type":"cover","headline","sub"?,"badge"?,"stats"?:[{"value","label"}] (max 3)}
 - numbered: {"type":"numbered","num","total","icon"?,"accent"?:"primary"|"secondary","title","desc","features":[2-4 short strings]} — icon from [${ICON_NAMES.join(", ")}]; alternate accents.
@@ -298,6 +309,12 @@ export async function generateAiPost(
   if (queueMeta?.pillar && !options.pillar) userMsg += `\n\nSuggested pillar: ${queueMeta.pillar}`;
   if (queueMeta?.format && options.format === "auto") userMsg += `\nSuggested format: ${queueMeta.format}`;
   if (queueMeta?.notes) userMsg += `\nNotes: ${queueMeta.notes}`;
+  const related = relatedIdeas(idea, ctx.history, 4);
+  if (related.length) {
+    userMsg += `\n\nRelated posts this brand already made (build on them for continuity, e.g. go deeper, a follow-up, a new example or a different format; do NOT repeat their hook, title or main points):\n${related
+      .map((r) => `- ${r.state === "posted" ? `posted ${r.date.slice(0, 10)}` : r.state}: ${r.topic}${r.summary ? ` — ${r.summary.slice(0, 140)}` : ""}`)
+      .join("\n")}`;
+  }
   if (opts.avoid?.length) {
     userMsg += `\n\nOther posts in this same batch (make this one clearly different):\n${opts.avoid.map((a) => `- ${a}`).join("\n")}`;
   }
@@ -345,22 +362,36 @@ export async function planBatch(
   options: GenerationOptions,
 ): Promise<Array<{ topic: string; angle: string; pillar?: string }>> {
   const pillars = ctx.campaign.pillars.map((p) => `- ${p.name}: ${p.description}`).join("\n");
-  const recent = ctx.recent.map((r) => `- ${r.topic}`).join("\n") || "(none)";
-  const { posts } = await generateStructured({
-    system: `You plan social media content for ${ctx.brand.name}. Audience: ${ctx.brand.audience || "(not described)"}. Campaign goal: ${ctx.campaign.goal || "(not set)"}.
+  const system = `You plan social media content for ${ctx.brand.name}. Audience: ${ctx.brand.audience || "(not described)"}. Campaign goal: ${ctx.campaign.goal || "(not set)"}.
 Content pillars:
 ${pillars || "(none)"}
-Recent posts (avoid repeating):
-${recent}
 
-Return exactly ${count} post ideas. Each must have a clearly different angle (e.g. a how-to, a myth vs fact, a mistake to avoid, a client story, a number-driven insight, a behind-the-scenes, an opinion). Spread them across the pillars${options.pillar ? ` but keep them all in the "${options.pillar}" pillar` : ""}. Topics are one line each, specific, written in ${options.language}.`,
-    user: theme.trim()
-      ? `Theme for this batch:\n\n${theme}\n\nPlan ${count} posts.`
-      : `No theme given: pick the most useful topics for the campaign goal. Plan ${count} posts.`,
-    schema: planSchema,
-    maxTokens: 6000,
+IDEA MEMORY — everything this brand has done so far. New posts must stay on this campaign and may build on these (follow-ups, deeper dives, new examples), but must never repeat a topic or angle below:
+${historyForPrompt(ctx.history)}
+
+Each post must have a clearly different angle (e.g. a how-to, a myth vs fact, a mistake to avoid, a client story, a number-driven insight, a behind-the-scenes, an opinion). Spread them across the pillars${options.pillar ? ` but keep them all in the "${options.pillar}" pillar` : ""}, favoring pillars that were used least recently. Topics are one line each, specific, written in ${options.language}.`;
+
+  const { ideas } = await collectNovelIdeas({
+    count,
+    history: ctx.history,
+    getText: (p: { topic: string; angle: string }) => p.topic,
+    ask: async (n, avoid) => {
+      const retry = avoid.length
+        ? `\n\nThese were too close to earlier posts, so replace them with genuinely new topics:\n${avoid.map((a) => `- "${a.topic}" (repeats "${a.similarTo}")`).join("\n")}`
+        : "";
+      const { posts } = await generateStructured({
+        system,
+        user:
+          (theme.trim()
+            ? `Theme for this batch:\n\n${theme}\n\nPlan ${n} posts.`
+            : `No theme given: pick the most useful next topics for the campaign goal. Plan ${n} posts.`) + retry,
+        schema: planSchema,
+        maxTokens: 6000,
+      });
+      return posts;
+    },
   });
-  const out = posts.slice(0, count);
+  const out = ideas.slice(0, count);
   while (out.length < count) out.push({ topic: theme || "Brand update", angle: `Variation ${out.length + 1}` });
   return out;
 }

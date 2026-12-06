@@ -69,7 +69,23 @@ export async function deletePostAction(slug: string, postId: string) {
     console.error("R2 cleanup failed:", e);
   }
 
-  await db.post.delete({ where: { id: postId } });
+  // Keep the idea in memory so the AI doesn't suggest it again. A posted
+  // post stays "posted" there; anything else counts as rejected.
+  await db.$transaction([
+    db.queueItem.create({
+      data: {
+        projectId: project.id,
+        topic: post.topic,
+        pillar: post.pillar,
+        format: post.format,
+        notes: post.summary || null,
+        position: -1,
+        status: post.status === "posted" || post.postedAt ? "posted" : "dismissed",
+        closedAt: new Date(),
+      },
+    }),
+    db.post.delete({ where: { id: postId } }),
+  ]);
   revalidatePath(`/app/${slug}/posts`);
   redirect(`/app/${slug}/posts`);
 }

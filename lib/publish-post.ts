@@ -109,6 +109,7 @@ async function publishTarget(
  *
  * Rules:
  *   - if all non-cancelled targets are posted -> status=posted
+ *     (manual publications count as posted targets)
  *   - else if any target is scheduled         -> status=scheduled
  *   - else if any target is publishing/pending -> keep current draft/scheduled
  *   - if there are no active targets at all   -> status=draft
@@ -125,10 +126,13 @@ export async function rollupPostStatus(postId: string): Promise<void> {
   // Cancelled/archived posts are user-driven and shouldn't be auto-rolled.
   if (post.status === "cancelled" || post.status === "archived") return;
 
-  const targets = await db.postTarget.findMany({ where: { postId } });
+  const [targets, manual] = await Promise.all([
+    db.postTarget.findMany({ where: { postId } }),
+    db.manualPublication.findMany({ where: { postId }, select: { postedAt: true } }),
+  ]);
 
   const active = targets.filter((t) => t.status !== "cancelled");
-  if (active.length === 0) {
+  if (active.length === 0 && manual.length === 0) {
     await db.post.update({
       where: { id: postId },
       data: { status: "draft", postedAt: null, scheduledFor: null },
@@ -136,11 +140,11 @@ export async function rollupPostStatus(postId: string): Promise<void> {
     return;
   }
 
+  // Posts the user published themselves count like posted targets.
   const allPosted = active.every((t) => t.status === "posted");
   const anyScheduled = active.some((t) => t.status === "scheduled");
 
-  const earliestPostedAt = active
-    .map((t) => t.postedAt)
+  const earliestPostedAt = [...active.map((t) => t.postedAt), ...manual.map((m) => m.postedAt)]
     .filter((d): d is Date => Boolean(d))
     .sort((a, b) => a.getTime() - b.getTime())[0];
 

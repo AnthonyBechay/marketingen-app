@@ -30,7 +30,7 @@ export default async function ProjectOverview({
     getSetupStatus(project.id),
     db.post.count({ where: { projectId: project.id, status: "posted" } }),
     db.post.count({ where: { projectId: project.id, status: "draft" } }),
-    db.queueItem.count({ where: { projectId: project.id } }),
+    db.queueItem.count({ where: { projectId: project.id, status: "queued" } }),
     db.post.count({ where: { projectId: project.id, status: "scheduled" } }),
     db.socialConnection.findMany({
       where: { projectId: project.id },

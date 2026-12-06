@@ -64,6 +64,18 @@ export async function GET(
     if (!project) return backToApp(req, "project_not_found");
 
     const info = await getProvider(provider).exchangeCode(code);
+    // Reconnecting LinkedIn shouldn't silently switch a Company Page back to
+    // the personal profile: keep the chosen author if the token can still use it.
+    if (provider === "linkedin") {
+      const prev = await db.socialConnection.findUnique({
+        where: { projectId_provider: { projectId: project.id, provider } },
+        select: { meta: true },
+      });
+      const prevAuthor = (prev?.meta as Record<string, unknown> | null)?.authorUrn as string | undefined;
+      const meta = info.meta as Record<string, unknown>;
+      const orgs = (meta.organizations as Array<{ urn: string }> | undefined) ?? [];
+      if (prevAuthor && orgs.some((o) => o.urn === prevAuthor)) meta.authorUrn = prevAuthor;
+    }
     await db.socialConnection.upsert({
       where: { projectId_provider: { projectId: project.id, provider } },
       update: {

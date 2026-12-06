@@ -28,6 +28,8 @@ import {
   RefreshCw,
   Type as TypeIcon,
   Loader2,
+  BadgeCheck,
+  Undo2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +59,8 @@ import {
   scheduleTargetsAction,
   setPostLifecycleAction,
   setPostTargetsAction,
+  markPostedManuallyAction,
+  unmarkPostedManuallyAction,
 } from "../../target-actions";
 import { formatDate } from "@/lib/utils";
 
@@ -105,6 +109,8 @@ export type PostViewData = {
   postedAt: string | null;
   targets: Target[];
   availableConnections: AvailableConnection[];
+  /** Platforms the user published to themselves and marked as posted. */
+  manualPublications: Array<{ platform: "instagram" | "linkedin"; postedAt: string; url: string | null }>;
 };
 
 const POST_STATUS_META: Record<
@@ -141,6 +147,7 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
   const [scheduleTargetIds, setScheduleTargetIds] = useState<string[]>([]);
   const isStory = post.format === "story";
   const [editSlidesOpen, setEditSlidesOpen] = useState(false);
+  const [markOpen, setMarkOpen] = useState(false);
   const [rendering, startRender] = useTransition();
   const captionLimit = post.platform === "linkedin" ? 3000 : 2200;
   const hashtagCount = (caption.match(/(^|\s)#[\p{L}\p{N}_]+/gu) ?? []).length;
@@ -333,6 +340,25 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
     });
   }
 
+  function onMarkPosted(input: { platform: "instagram" | "linkedin"; postedAt: string; url: string }) {
+    startTransition(async () => {
+      const res = await markPostedManuallyAction(slug, post.id, input);
+      if ("error" in res && res.error) toast.error(res.error);
+      else {
+        toast.success(`Marked as posted on ${input.platform === "linkedin" ? "LinkedIn" : "Instagram"}`);
+        setMarkOpen(false);
+      }
+    });
+  }
+
+  function onUnmarkPosted(platform: "instagram" | "linkedin") {
+    startTransition(async () => {
+      const res = await unmarkPostedManuallyAction(slug, post.id, platform);
+      if ("error" in res && res.error) toast.error(res.error);
+      else toast.success("Removed");
+    });
+  }
+
   function onLifecycle(status: "draft" | "cancelled" | "archived") {
     startTransition(async () => {
       const res = await setPostLifecycleAction(slug, post.id, status);
@@ -424,6 +450,8 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
         onCancelTarget={onCancelTarget}
         onResetTarget={onResetTarget}
         onSchedule={(ids) => openSchedule(ids)}
+        onMarkPosted={() => setMarkOpen(true)}
+        onUnmarkPosted={onUnmarkPosted}
       />
 
       {/* Lifecycle bar (draft / cancel / archive / delete) */}
@@ -590,6 +618,14 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
         onSave={onSaveSlides}
       />
 
+      <MarkPostedDialog
+        open={markOpen}
+        onOpenChange={setMarkOpen}
+        defaultPlatform={post.platform ?? (post.availableConnections[0]?.provider ?? "linkedin")}
+        pending={pending}
+        onConfirm={onMarkPosted}
+      />
+
       <ScheduleDialog
         open={scheduleOpen}
         onOpenChange={setScheduleOpen}
@@ -630,6 +666,8 @@ function ChannelsCard({
   onCancelTarget,
   onResetTarget,
   onSchedule,
+  onMarkPosted,
+  onUnmarkPosted,
 }: {
   slug: string;
   post: PostViewData;
@@ -639,6 +677,8 @@ function ChannelsCard({
   onCancelTarget: (target: Target) => void;
   onResetTarget: (target: Target) => void;
   onSchedule: (targetIds: string[]) => void;
+  onMarkPosted: () => void;
+  onUnmarkPosted: (platform: "instagram" | "linkedin") => void;
 }) {
   const activeIds = useMemo(
     () =>
@@ -669,9 +709,13 @@ function ChannelsCard({
           </h3>
           <p className="text-xs text-muted-foreground">
             Pick the channels for this post. Each channel publishes independently.
+            Posted it yourself? Use <em>Mark as posted</em> so it counts.
           </p>
         </div>
         <div className="flex gap-2">
+          <Button size="sm" variant="outline" disabled={pending} onClick={onMarkPosted}>
+            <BadgeCheck className="w-3.5 h-3.5" /> Mark as posted
+          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -682,6 +726,31 @@ function ChannelsCard({
           </Button>
         </div>
       </div>
+
+      {post.manualPublications.length > 0 && (
+        <div className="space-y-2 mb-2">
+          {post.manualPublications.map((m) => (
+            <div key={m.platform} className="border border-emerald-500/30 bg-emerald-500/[0.04] rounded-lg p-3 flex items-center gap-3">
+              <ProviderGlyph provider={m.platform} className="w-4 h-4 flex-shrink-0" />
+              <div className="flex-1 min-w-0 text-sm">
+                <span className="font-medium">{m.platform === "linkedin" ? "LinkedIn" : "Instagram"}</span>{" "}
+                <Badge variant="success">Posted by you</Badge>
+                <div className="text-xs text-muted-foreground mt-1 flex items-center gap-1 flex-wrap">
+                  <CheckCircle2 className="w-3 h-3 text-emerald-400" /> {formatDate(m.postedAt)}
+                  {m.url && (
+                    <a href={m.url} target="_blank" rel="noreferrer" className="text-emerald-400 hover:underline inline-flex items-center gap-1">
+                      View <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+              <Button size="sm" variant="outline" disabled={pending} onClick={() => onUnmarkPosted(m.platform)} title="Not posted after all">
+                <Undo2 className="w-3.5 h-3.5" /> Undo
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {post.availableConnections.length === 0 ? (
         <div className="text-sm text-muted-foreground py-3">
@@ -980,6 +1049,92 @@ function SlideTextDialog({
           >
             {pending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
             Save and re-render
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function MarkPostedDialog({
+  open,
+  onOpenChange,
+  defaultPlatform,
+  pending,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  defaultPlatform: "instagram" | "linkedin";
+  pending: boolean;
+  onConfirm: (input: { platform: "instagram" | "linkedin"; postedAt: string; url: string }) => void;
+}) {
+  const [platform, setPlatform] = useState<"instagram" | "linkedin">(defaultPlatform);
+  const [when, setWhen] = useState(() => toLocalIsoForInput(new Date()));
+  const [url, setUrl] = useState("");
+
+  function submit() {
+    const d = new Date(when);
+    if (Number.isNaN(d.getTime())) return toast.error("Pick a valid date");
+    onConfirm({ platform, postedAt: d.toISOString(), url: url.trim() });
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        if (v) {
+          setPlatform(defaultPlatform);
+          setWhen(toLocalIsoForInput(new Date()));
+          setUrl("");
+        }
+        onOpenChange(v);
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Mark as posted</DialogTitle>
+          <DialogDescription>
+            For posts you published yourself. It shows as posted, appears on the calendar, and the AI remembers it
+            so future ideas build on it instead of repeating it.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <Label>Where</Label>
+            <div className="flex gap-2">
+              {(["linkedin", "instagram"] as const).map((p) => (
+                <Button
+                  key={p}
+                  type="button"
+                  size="sm"
+                  variant={platform === p ? "default" : "outline"}
+                  onClick={() => setPlatform(p)}
+                >
+                  <ProviderGlyph provider={p} className="w-3.5 h-3.5" />
+                  {p === "linkedin" ? "LinkedIn" : "Instagram"}
+                </Button>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="mark-when">When</Label>
+            <Input id="mark-when" type="datetime-local" value={when} max={toLocalIsoForInput(new Date())} onChange={(e) => setWhen(e.target.value)} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="mark-url">Link to the post (optional)</Label>
+            <Input id="mark-url" type="url" placeholder="https://www.linkedin.com/posts/..." value={url} onChange={(e) => setUrl(e.target.value)} />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Any scheduled publish to {platform === "linkedin" ? "LinkedIn" : "Instagram"} for this post is cancelled, so it isn&apos;t posted twice.
+          </p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={pending}>
+            {pending ? <Loader2 className="w-4 h-4 animate-spin" /> : <BadgeCheck className="w-4 h-4" />} Mark as posted
           </Button>
         </DialogFooter>
       </DialogContent>

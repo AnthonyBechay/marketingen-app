@@ -20,6 +20,7 @@ export default async function PostDetailPage({
           include: { connection: true },
           orderBy: { createdAt: "asc" },
         },
+        manualPublications: { orderBy: { postedAt: "asc" } },
       },
     }),
     db.socialConnection.findMany({
@@ -87,6 +88,11 @@ export default async function PostDetailPage({
     postedAt: post.postedAt?.toISOString() ?? null,
     targets,
     availableConnections,
+    manualPublications: post.manualPublications.map((m) => ({
+      platform: m.platform,
+      postedAt: m.postedAt.toISOString(),
+      url: m.url,
+    })),
   };
 
   return <PostView slug={slug} post={data} />;

@@ -12,11 +12,11 @@ export default async function GeneratePage({ params }: { params: Promise<{ slug:
   const { project } = await requireProject(slug);
   const [queue, queueCount, setup, connections, jobs] = await Promise.all([
     db.queueItem.findMany({
-      where: { projectId: project.id },
+      where: { projectId: project.id, status: "queued" },
       orderBy: { position: "asc" },
       take: 10,
     }),
-    db.queueItem.count({ where: { projectId: project.id } }),
+    db.queueItem.count({ where: { projectId: project.id, status: "queued" } }),
     getSetupStatus(project.id),
     db.socialConnection.findMany({ where: { projectId: project.id }, select: { provider: true } }),
     getJobViews(project.id),

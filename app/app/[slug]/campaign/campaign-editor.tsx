@@ -58,6 +58,7 @@ type Campaign = {
   pillars: Pillar[];
   toneRules: string[];
 };
+type Memory = { posted: number; upcoming: number; dismissed: number };
 type Queue = { id: string; topic: string; pillar: string | null; format: string | null; notes: string | null };
 
 const SECTION = "card-surface p-6 space-y-4";
@@ -66,10 +67,12 @@ export function CampaignEditor({
   slug,
   initial,
   queue,
+  memory,
 }: {
   slug: string;
   initial: Campaign;
   queue: Queue[];
+  memory: Memory;
 }) {
   const [data, setData] = useState<Campaign>({
     ...initial,
@@ -196,7 +199,7 @@ export function CampaignEditor({
         </Button>
       </div>
 
-      <QueueSection slug={slug} queue={queue} pillarNames={data.pillars.map((p) => p.name)} />
+      <QueueSection slug={slug} queue={queue} memory={memory} pillarNames={data.pillars.map((p) => p.name)} />
     </div>
   );
 }
@@ -221,7 +224,10 @@ function AICampaignHelper({ slug }: { slug: string }) {
       const res = await aiBuildCampaignAction(slug, brief);
       if (res?.error) toast.error(res.error);
       else {
-        toast.success(`Campaign built. ${res.count} ideas added to queue.`);
+        toast.success(
+          `Campaign built. ${res.count} ideas added to the queue.` +
+            (res.skipped ? ` ${res.skipped} skipped because they repeated earlier posts.` : ""),
+        );
         setOpen(false);
         setBrief("");
       }
@@ -250,7 +256,7 @@ function AICampaignHelper({ slug }: { slug: string }) {
               <DialogHeader>
                 <DialogTitle>Build campaign with AI</DialogTitle>
                 <DialogDescription>
-                  This replaces your current campaign and queue. Be specific — the more context, the better.
+                  This replaces your current campaign and queue (past posts and ideas are remembered, so it won&apos;t repeat them). Be specific — the more context, the better.
                 </DialogDescription>
               </DialogHeader>
               <Textarea
@@ -277,11 +283,13 @@ const FORMAT_OPTIONS = ["carousel", "story", "case-study"];
 
 function QueueSection({
   slug,
+  memory,
   queue: initialQueue,
   pillarNames,
 }: {
   slug: string;
   queue: Queue[];
+  memory: Memory;
   pillarNames: string[];
 }) {
   const [queue, setQueue] = useState(initialQueue);
@@ -313,7 +321,8 @@ function QueueSection({
         toast.error(res.error);
         return;
       }
-      toast.success("Added to queue");
+      if (res?.similarTo) toast.warning(`Added, but it looks a lot like an earlier idea: "${res.similarTo}"`);
+      else toast.success("Added to queue");
       resetAddForm();
       setShowAdd(false);
       window.location.reload();
@@ -388,6 +397,10 @@ function QueueSection({
           <h3 className="font-semibold">Idea queue</h3>
           <p className="text-xs text-muted-foreground">
             {queue.length} ideas. Top of list goes next when you click <em>Generate next</em>.
+          </p>
+          <p className="text-xs text-muted-foreground mt-1">
+            Idea memory: {memory.posted} posted, {memory.upcoming} generated but not posted, {memory.dismissed} removed.
+            New AI ideas build on these and never repeat them. Removing an idea here teaches it not to suggest that again.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -472,7 +485,10 @@ function SuggestMoreIdeasButton({ slug }: { slug: string }) {
         toast.error(res.error);
         return;
       }
-      toast.success(`${res.count} new ideas added to the queue`);
+      toast.success(
+        `${res.count} new ideas added to the queue` +
+          (res.skipped ? ` (${res.skipped} dropped for repeating earlier ideas)` : ""),
+      );
       setOpen(false);
       window.location.reload();
     });
@@ -491,9 +507,9 @@ function SuggestMoreIdeasButton({ slug }: { slug: string }) {
             <Sparkles className="w-4 h-4 text-accent" /> Suggest more ideas
           </DialogTitle>
           <DialogDescription>
-            AI reads your published posts and remaining queue, then proposes new ideas
-            that build continuity and don&apos;t repeat angles. Appended to the bottom
-            of the queue.
+            The AI reads everything you&apos;ve posted, generated, queued and removed, then
+            proposes new ideas that continue the campaign without repeating any of them.
+            Appended to the bottom of the queue.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-2">

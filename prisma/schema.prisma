@@ -146,11 +146,19 @@ model QueueItem {
   format    String?  // single | carousel | story | case-study
   notes     String?  @db.Text
   position  Int
+  // Ideas are never hard-deleted so the AI remembers them and doesn't
+  // suggest them again: queued (in the queue) | used (turned into a post)
+  // | dismissed (removed by the user, replaced, or its draft was deleted)
+  // | posted (a published post that was later deleted from the app).
+  status    String   @default("queued")
+  postId    String?  // first post generated from this idea
+  closedAt  DateTime?
   createdAt DateTime @default(now())
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@index([projectId, position])
+  @@index([projectId, status, position])
 }
 
 enum PostStatus {
@@ -197,8 +205,9 @@ model Post {
   postedAt      DateTime?
   createdAt     DateTime   @default(now())
 
-  project Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  targets PostTarget[]
+  project            Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  targets            PostTarget[]
+  manualPublications ManualPublication[]
 
   @@unique([projectId, name])
   @@index([projectId, status, createdAt])
@@ -228,6 +237,23 @@ model PostTarget {
 
   @@unique([postId, connectionId])
   @@index([status, scheduledFor])
+  @@index([postId])
+}
+
+/// A post the user published themselves (outside the app) and marked as
+/// posted. One per (post, platform). Counts as "posted" everywhere: post
+/// status, calendar, and the AI's idea memory.
+model ManualPublication {
+  id        String         @id @default(cuid())
+  postId    String
+  platform  SocialProvider
+  postedAt  DateTime
+  url       String?
+  createdAt DateTime       @default(now())
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, platform])
   @@index([postId])
 }
 

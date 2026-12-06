@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireProject } from "@/lib/auth";
 import { publishTargetById, rollupPostStatus } from "@/lib/publish-post";
@@ -202,10 +203,77 @@ export async function setPostLifecycleAction(
       }),
       db.post.update({ where: { id: postId }, data: { status: "draft" } }),
     ]);
+    // Back to whatever the channels say (it may already be posted somewhere).
+    await rollupPostStatus(postId);
   }
 
   revalidatePath(`/app/${slug}/posts/${postId}`);
   revalidatePath(`/app/${slug}/posts`);
+  return { ok: true };
+}
+
+// ─── Posted by hand ─────────────────────────────────────────────
+// For posts the user published themselves (no connected account, a personal
+// profile, a page the app can't post to yet...). Counts as posted everywhere.
+
+const manualSchema = z.object({
+  platform: z.enum(["instagram", "linkedin"]),
+  postedAt: z.string().datetime(),
+  url: z
+    .string()
+    .trim()
+    .max(1000)
+    .refine((u) => u === "" || /^https:\/\/[^\s]+$/i.test(u), "The link must start with https://")
+    .optional(),
+});
+
+export async function markPostedManuallyAction(slug: string, postId: string, input: unknown) {
+  const { project } = await requireProject(slug);
+  const parsed = manualSchema.safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  const { platform, url } = parsed.data;
+  const postedAt = new Date(parsed.data.postedAt);
+  if (postedAt.getTime() > Date.now() + 5 * 60_000) return { error: "The posted date can't be in the future. Use Schedule for that." };
+
+  const post = await db.post.findFirst({
+    where: { id: postId, projectId: project.id },
+    select: { id: true, status: true },
+  });
+  if (!post) return { error: "Post not found" };
+
+  await db.$transaction([
+    db.manualPublication.upsert({
+      where: { postId_platform: { postId, platform } },
+      create: { postId, platform, postedAt, url: url || null },
+      update: { postedAt, url: url || null },
+    }),
+    // Don't let the app publish it a second time on that platform.
+    db.postTarget.updateMany({
+      where: { postId, provider: platform, status: { in: ["pending", "scheduled", "failed"] } },
+      data: { status: "cancelled", scheduledFor: null },
+    }),
+    // Marking a cancelled/archived post as posted brings it back.
+    ...(post.status === "cancelled" || post.status === "archived"
+      ? [db.post.update({ where: { id: postId }, data: { status: "draft" } })]
+      : []),
+  ]);
+  await rollupPostStatus(postId);
+  revalidatePath(`/app/${slug}/posts/${postId}`);
+  revalidatePath(`/app/${slug}/posts`);
+  revalidatePath(`/app/${slug}/calendar`);
+  return { ok: true };
+}
+
+export async function unmarkPostedManuallyAction(slug: string, postId: string, platform: string) {
+  const { project } = await requireProject(slug);
+  if (platform !== "instagram" && platform !== "linkedin") return { error: "Unknown platform" };
+  const post = await db.post.findFirst({ where: { id: postId, projectId: project.id }, select: { id: true } });
+  if (!post) return { error: "Post not found" };
+  await db.manualPublication.deleteMany({ where: { postId, platform } });
+  await rollupPostStatus(postId);
+  revalidatePath(`/app/${slug}/posts/${postId}`);
+  revalidatePath(`/app/${slug}/posts`);
+  revalidatePath(`/app/${slug}/calendar`);
   return { ok: true };
 }
 

@@ -83,11 +83,11 @@ export type LiOrganization = {
  * to special-case it.
  */
 async function fetchAdminOrganizations(accessToken: string): Promise<LiOrganization[]> {
-  // organizationAcls returns role assignments; we filter to ADMINISTRATOR
-  // role and APPROVED state, then dereference each organization to get a
+  // organizationAcls returns role assignments; we keep the roles that can
+  // post as the Page (super admin and content admin) in APPROVED state, then dereference each organization to get a
   // human-friendly name.
   const aclRes = await fetch(
-    `${LI_API}/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED`,
+    `${LI_API}/organizationAcls?q=roleAssignee&state=APPROVED`,
     {
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -107,11 +107,17 @@ async function fetchAdminOrganizations(accessToken: string): Promise<LiOrganizat
     return [];
   }
   const acl = JSON.parse(aclText) as {
-    elements?: Array<{ organization?: string; organizationalTarget?: string }>;
+    elements?: Array<{ organization?: string; organizationalTarget?: string; role?: string }>;
   };
-  const orgUrns = (acl.elements ?? [])
-    .map((e) => e.organization ?? e.organizationalTarget)
-    .filter((u): u is string => Boolean(u));
+  const POSTING_ROLES = new Set(["ADMINISTRATOR", "CONTENT_ADMINISTRATOR"]);
+  const orgUrns = Array.from(
+    new Set(
+      (acl.elements ?? [])
+        .filter((e) => !e.role || POSTING_ROLES.has(e.role))
+        .map((e) => e.organization ?? e.organizationalTarget)
+        .filter((u): u is string => Boolean(u)),
+    ),
+  );
   if (orgUrns.length === 0) return [];
 
   // Fetch each org in parallel. We tolerate per-org failures.
