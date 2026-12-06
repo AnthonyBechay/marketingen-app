@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { hashPassword, verifyPassword, createSession, destroySession } from "@/lib/auth";
 
 const credentialsSchema = z.object({
-  email: z.string().email("Invalid email"),
+  email: z.string().trim().toLowerCase().email("Invalid email"),
   password: z.string().min(8, "Password must be at least 8 characters"),
   name: z.string().optional(),
 });
@@ -42,7 +42,7 @@ export async function loginAction(_prev: AuthState, formData: FormData): Promise
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
   const { email, password } = parsed.data;
-  const user = await db.user.findUnique({ where: { email } });
+  const user = await db.user.findFirst({ where: { email: { equals: email, mode: "insensitive" } } });
   if (!user || !(await verifyPassword(password, user.passwordHash))) {
     return { error: "Invalid email or password" };
   }

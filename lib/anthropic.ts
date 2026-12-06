@@ -60,11 +60,14 @@ export async function generateStructured<T extends z.ZodType>({
   user,
   schema,
   maxTokens = 16000,
+  effort = "medium",
 }: {
   system: string;
-  user: string;
+  /** Plain text, or content blocks (e.g. a screenshot plus text). */
+  user: string | Anthropic.ContentBlockParam[];
   schema: T;
   maxTokens?: number;
+  effort?: "low" | "medium" | "high";
 }): Promise<z.infer<T>> {
   let resp;
   try {
@@ -74,7 +77,7 @@ export async function generateStructured<T extends z.ZodType>({
       system,
       messages: [{ role: "user", content: user }],
       output_config: {
-        ...(SUPPORTS_EFFORT ? { effort: "medium" as const } : {}),
+        ...(SUPPORTS_EFFORT ? { effort } : {}),
         format: zodOutputFormat(schema),
       },
     });

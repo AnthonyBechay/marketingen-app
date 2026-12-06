@@ -8,15 +8,17 @@ A self-hostable SaaS that turns ideas into branded Instagram carousels and stori
 
 ## Features
 
-- **Multi-tenant auth** — register / login / logout with bcrypt + httpOnly session cookies.
-- **Per-user projects** — one workspace per brand. Switch between them freely.
-- **Brand editor** — colors (color pickers), logo SVG, fonts, voice, audience, pricing anchors, hashtag pool, default CTA. The renderer reads all of this so every generated slide matches.
-- **Campaign editor** — define content pillars, tone rules, idea queue. Or click _"Help me build a campaign"_ and Claude drafts pillars + an 8-12 idea queue from a brief.
-- **AI post generation** — pull from queue or describe a fresh idea. The system prompt embeds your brand voice and the last 8 published posts so Claude doesn't repeat angles.
-- **7 slide types** — cover, numbered, comparison, cta, terminal, case_study, feature_grid. Plus 21 Lucide-style icons.
-- **R2 image storage** — every slide PNG uploads to your bucket. Public URLs in the post detail view.
-- **Post management** — mark posted (auto-stamps `postedAt`), mark draft, archive, delete (also cleans up R2).
-- **Copy caption** — one click to clipboard; paste straight into Instagram.
+- **Multi-tenant auth**: register / login / logout with bcrypt + httpOnly session cookies.
+- **One project per client**: each has its own brand kit, campaign, idea queue and posts.
+- **Import a brand from a website**: paste the client's URL (on project creation or on the Brand page). Headless Chromium loads the site, measures the colors actually painted on screen, the fonts in use and the logo, takes a screenshot, and Claude maps it all onto the brand palette and drafts voice, audience, hashtags and CTA. You pick which parts to keep. Fonts are matched to Google Fonts; the logo is copied to R2.
+- **Live slide preview** on the Brand page (Instagram and LinkedIn styles) before saving.
+- **Guided setup**: a checklist on the overview, a "next step" bar on every project page and dots on tabs that still need setup.
+- **Platform-specific posts**: Instagram posts get bold visuals, a punchy hook and 8ish hashtags; LinkedIn posts get clean, report-style slides, insight-led copy and few hashtags. Choosing both makes one version per platform.
+- **Full generation control**: number of posts (1-10 per run, max 12 posts), platforms, format (auto, single, carousel, story, case study, LinkedIn text-only), slides per carousel, image shape (4:5 or 1:1), tone, caption length, hashtags, emoji, pillar, language (RTL for Arabic), CTA and extra instructions. Batches are planned first so each post has a distinct angle.
+- **Background generation**: runs in the server process, the Generate page shows progress and links each post as it lands. "Fill week" on the Calendar uses the same runner and schedules each post on its platform.
+- **9 on-brand slide types**: cover, numbered, comparison, feature_grid, big_stat, quote, case_study, terminal, cta. Colors, heading/body fonts and logo come from the brand; light and dark backgrounds both work; long text auto-shrinks to fit.
+- **Edit slide text and re-render** on the post page, or re-render after changing the brand.
+- **Publishing**: Instagram (single, carousel, story; JPEG as Instagram requires) and LinkedIn (single image, multi-image, text-only) with scheduling via cron.
 
 ---
 
@@ -24,7 +26,7 @@ A self-hostable SaaS that turns ideas into branded Instagram carousels and stori
 
 ### Prerequisites
 
-- Node 22+ and pnpm
+- Node 22 or 24 LTS and pnpm (`.nvmrc` says 22; Prisma 7 warns on Node 25)
 - Postgres (any 14+; v16 in the compose file)
 - An Anthropic API key
 - A Cloudflare R2 bucket with public access enabled, plus an API token
@@ -149,16 +151,16 @@ shows a **Reconnect** button.
 
 ## How the AI generation works (short version)
 
-For each post, the system prompt sent to Claude includes:
+`lib/generation.ts` runs each "Generate" click as a `GenerationJob`:
 
-1. **Brand voice + audience + pricing anchors** from `Brand`.
-2. **Active content pillars + tone rules** from `Campaign`.
-3. **Last 8 published post summaries** (memory) so it picks an angle that hasn't been used.
-4. **The 7 slide-type schemas** + the icon library + brand-specific defaults.
+1. With more than one post from one idea, `planBatch()` asks Claude for N distinct angles first.
+2. For each idea and platform, `generateAiPost()` (`lib/ai-post.ts`) sends a system prompt with the brand voice, audience and facts, campaign pillars and house rules, the platform playbook (Instagram vs LinkedIn), the user's settings and the last 15 posts (so angles aren't repeated). Structured outputs guarantee the reply matches the Zod schema.
+3. `lib/slides.ts` turns each slide into HTML in the platform's visual style; `lib/render.ts` screenshots it with Playwright as JPEG (shrinking text that would overflow) and uploads to R2 under a versioned key.
+4. The post is saved with its platform and settings, and queue items used are removed once their post exists.
 
-Claude returns a JSON post (`{name, caption, slides: [...]}`) through structured outputs, so the reply always matches the Zod schema in `lib/ai-post.ts`. The dispatcher in `lib/slides.ts` turns each slide spec into HTML, Playwright renders to PNG, and `lib/r2.ts` uploads. The post + slide URLs are persisted in `Post`.
+Website import lives in `lib/brand-extract.ts`; every URL and every request the page makes passes the SSRF guard in `lib/safe-url.ts` (public hosts only).
 
-When pulled from the queue (`generateFromQueueAction`), the queue item is removed in the same transaction as the post creation — so a successful generate decrements the queue, a failure leaves it intact.
+Set `CHROMIUM_PATH` to use an installed Chrome instead of Playwright's bundled Chromium (handy on a Mac).
 
 ---
 
@@ -169,7 +171,8 @@ When pulled from the queue (`generateFromQueueAction`), the queue item is remove
   - `Project` 1:1 `Brand` (colors, logo, voice, fonts, anchors, hashtags)
   - `Project` 1:1 `Campaign` (goal, pillars, tone rules)
   - `Project` → `QueueItem[]` (ordered idea queue)
-  - `Project` → `Post[]` (generated posts: caption, slidesJson, imageUrls, status)
+  - `Project` → `Post[]` (generated posts: caption, slidesJson, imageUrls, status, platform, options)
+  - `Project` → `GenerationJob[]` (background generation runs and their progress)
 
 Cascade deletes wired everywhere — deleting a project nukes its brand, campaign, queue, and posts.
 
@@ -177,7 +180,6 @@ Cascade deletes wired everywhere — deleting a project nukes its brand, campaig
 
 ## Roadmap (good first PRs)
 
-- Edit a post's slides JSON in-app and re-render
 - Cron-mode for auto-generating from queue on a schedule
 - Per-user usage tracking and rate limiting
 - Stripe billing for paid tiers

@@ -20,13 +20,17 @@ export async function setPostTargetsAction(
   const { project } = await requireProject(slug);
   const post = await db.post.findFirst({
     where: { id: postId, projectId: project.id },
-    select: { id: true },
+    select: { id: true, imageUrls: true },
   });
   if (!post) return { error: "Post not found" };
 
   const conns = await db.socialConnection.findMany({
     where: { id: { in: connectionIds }, projectId: project.id },
   });
+  const hasImages = ((post.imageUrls as string[] | null) ?? []).length > 0;
+  if (!hasImages && conns.some((c) => c.provider === "instagram")) {
+    return { error: "Instagram needs at least one image. Add an image to this text-only post first." };
+  }
 
   const existing = await db.postTarget.findMany({ where: { postId } });
   const wantedIds = new Set(conns.map((c) => c.id));
@@ -142,9 +146,16 @@ export async function publishTargetNowAction(
   const { project } = await requireProject(slug);
   const target = await db.postTarget.findFirst({
     where: { id: targetId, postId, post: { projectId: project.id } },
-    select: { id: true },
+    select: { id: true, status: true },
   });
   if (!target) return { error: "Target not found" };
+  if (target.status === "posted") return { error: "Already posted to this account." };
+  // Claim it so a double click or the cron can't publish it twice.
+  const claimed = await db.postTarget.updateMany({
+    where: { id: targetId, status: { in: ["pending", "scheduled", "failed"] } },
+    data: { status: "publishing" },
+  });
+  if (claimed.count === 0) return { error: "This post is already being published." };
 
   const result = await publishTargetById(targetId);
   revalidatePath(`/app/${slug}/posts/${postId}`);

@@ -77,6 +77,8 @@ export default async function PostDetailPage({
     summary: post.summary,
     pillar: post.pillar,
     format: post.format,
+    platform: post.platform,
+    slides: Array.isArray(post.slidesJson) ? (post.slidesJson as Array<Record<string, unknown>>) : [],
     caption: post.caption,
     imageUrls: Array.isArray(post.imageUrls) ? (post.imageUrls as string[]) : [],
     status: post.status,

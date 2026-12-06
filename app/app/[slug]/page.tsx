@@ -270,14 +270,14 @@ function SetupCard({
 
 function SetupChecklist({ slug, steps }: { slug: string; steps: SetupStep[] }) {
   const done = steps.filter((s) => s.done).length;
-  const next = steps.find((s) => !s.done);
+  const next = steps.find((s) => !s.done && !s.optional) ?? steps.find((s) => !s.done);
   return (
     <section className="card-surface p-6 border-accent/30">
       <div className="flex items-start justify-between gap-4 mb-5">
         <div>
           <h2 className="font-semibold">Get set up</h2>
           <p className="text-sm text-muted-foreground">
-            {done} of {steps.length} done. Work top to bottom; optional steps can wait.
+            {done} of {steps.length} done. Work top to bottom; each step takes a minute or two and optional steps can wait.
           </p>
         </div>
         <div className="w-32 h-1.5 rounded-full bg-secondary overflow-hidden mt-2">

@@ -2,15 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import type { Prisma } from "@/lib/generated/prisma/client";
 import { db } from "@/lib/db";
 import { requireProject } from "@/lib/auth";
 import { generateStructured } from "@/lib/anthropic";
-import { generateAiPost, type GenContext } from "@/lib/ai-post";
-import { renderAndUploadPost } from "@/lib/render";
-import { type Brand } from "@/lib/slides";
-import { slugify } from "@/lib/utils";
-import { rollupPostStatus } from "@/lib/publish-post";
+import { startGenerationJob } from "@/lib/generation";
+import { DEFAULT_OPTIONS } from "@/lib/generation-options";
 
 const pillarSchema = z.object({ name: z.string(), description: z.string() });
 const campaignSchema = z.object({
@@ -316,164 +312,43 @@ Fill in the response schema:
 
 // ─── Fill week from queue ─────────────────────────────────────────────
 //
-// Walks the next N items off the queue, generates a post for each,
-// renders the slides, creates a Post + targets at all currently-connected
-// channels, and schedules each post on a consecutive day at the given
-// time-of-day. Returns the count of posts created.
+// Takes the next N queue ideas and generates them in the background (see
+// lib/generation.ts). Each post is written for one platform and scheduled on
+// that platform's connected account, one idea per day starting at
+// `startIso` (computed in the user's browser so their timezone is respected).
 
 const fillWeekSchema = z.object({
-  // Local-date "YYYY-MM-DD" — interpreted in the server's local TZ.
-  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  // "HH:MM" 24h.
-  timeOfDay: z.string().regex(/^\d{2}:\d{2}$/),
+  startIso: z.string().datetime(),
   count: z.number().int().min(1).max(7),
 });
 
 export async function fillWeekFromQueueAction(slug: string, input: unknown) {
   const parsed = fillWeekSchema.safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
-  const { startDate, timeOfDay, count } = parsed.data;
+  const { startIso, count } = parsed.data;
+  if (new Date(startIso).getTime() < Date.now() - 60_000) return { error: "Pick a start time in the future." };
 
   const { user, project } = await requireProject(slug);
-  const [brand, campaign, queue, connections, recentRows] = await Promise.all([
-    db.brand.findUnique({ where: { projectId: project.id } }),
-    db.campaign.findUnique({ where: { projectId: project.id } }),
-    db.queueItem.findMany({
-      where: { projectId: project.id },
-      orderBy: { position: "asc" },
-      take: count,
-    }),
-    db.socialConnection.findMany({ where: { projectId: project.id } }),
-    db.post.findMany({
-      where: { projectId: project.id, status: { not: "archived" } },
-      orderBy: [{ postedAt: "desc" }, { createdAt: "desc" }],
-      take: 12,
-      include: {
-        targets: { where: { status: "posted" }, select: { provider: true } },
-      },
-    }),
-  ]);
-  const recent = recentRows.map((p) => ({
-    pillar: p.pillar,
-    topic: p.topic,
-    summary: p.summary,
-    format: p.format,
-    status: p.status,
-    postedAt: p.postedAt?.toISOString() ?? null,
-    channels: Array.from(new Set(p.targets.map((t) => t.provider))),
-  }));
-  if (!brand || !campaign) return { error: "Brand or campaign missing" };
-  if (queue.length === 0) return { error: "Queue is empty — add ideas first" };
+  const connections = await db.socialConnection.findMany({
+    where: { projectId: project.id },
+    select: { provider: true },
+  });
+  const platforms = Array.from(new Set(connections.map((c) => c.provider)));
+  if (!platforms.length) return { error: "Connect Instagram or LinkedIn first, so there is somewhere to schedule to." };
 
-  const renderBrand: Brand = {
-    name: brand.name,
-    logoSvg: brand.logoSvg,
-    logoImageUrl: brand.logoImageUrl,
-    logoTextBefore: brand.logoTextBefore,
-    logoTextHighlight: brand.logoTextHighlight,
-    logoTextAfter: brand.logoTextAfter,
-    colors: brand.colors as Brand["colors"],
-    fonts: brand.fonts as Brand["fonts"],
-  };
-  const ctx: GenContext = {
-    brand: {
-      name: brand.name,
-      tagline: brand.tagline,
-      voice: brand.voice,
-      audience: brand.audience,
-      anchors: (brand.anchors as Record<string, string>) ?? {},
-      hashtagPool: (brand.hashtagPool as string[]) ?? [],
-      ctaDefault: brand.ctaDefault,
+  const res = await startGenerationJob({
+    userId: user.id,
+    projectId: project.id,
+    input: {
+      source: "queue",
+      idea: "",
+      count,
+      platforms,
+      options: DEFAULT_OPTIONS,
+      schedule: { startIso, everyDays: 1 },
     },
-    campaign: {
-      name: campaign.name,
-      goal: campaign.goal,
-      frequency: campaign.frequency,
-      formatMix: campaign.formatMix,
-      pillars: (campaign.pillars as Array<{ name: string; description: string }>) ?? [],
-      toneRules: (campaign.toneRules as string[]) ?? [],
-    },
-    recent,
-  };
-
-  const [hh, mm] = timeOfDay.split(":").map(Number);
-  const startParts = startDate.split("-").map(Number);
-  const startD = new Date(startParts[0], startParts[1] - 1, startParts[2], hh, mm, 0, 0);
-
-  let created = 0;
-  for (let i = 0; i < queue.length; i++) {
-    const item = queue[i];
-    let post;
-    try {
-      post = await generateAiPost(item.topic, ctx, {
-        pillar: item.pillar,
-        format: item.format,
-        notes: item.notes,
-      });
-    } catch (e) {
-      console.error("fill-week: AI generation failed for", item.topic, e);
-      continue;
-    }
-
-    let name = slugify(post.name) || "post";
-    let n = 1;
-    while (await db.post.findUnique({ where: { projectId_name: { projectId: project.id, name } } })) {
-      name = `${slugify(post.name)}-${++n}`;
-    }
-
-    let urls: string[];
-    try {
-      urls = await renderAndUploadPost({
-        brand: renderBrand,
-        userId: user.id,
-        projectId: project.id,
-        postName: name,
-        slides: post.slides,
-      });
-    } catch (e) {
-      console.error("fill-week: render failed for", item.topic, e);
-      continue;
-    }
-
-    const scheduledFor = new Date(startD);
-    scheduledFor.setDate(startD.getDate() + i);
-
-    const newPost = await db.$transaction(async (tx) => {
-      const p = await tx.post.create({
-        data: {
-          projectId: project.id,
-          name,
-          topic: post.topic,
-          summary: post.summary,
-          pillar: post.pillar ?? item.pillar,
-          format: post.format ?? item.format,
-          caption: post.caption,
-          slidesJson: post.slides as unknown as Prisma.InputJsonValue,
-          imageUrls: urls as unknown as Prisma.InputJsonValue,
-        },
-      });
-      // One scheduled target per connected channel.
-      for (const c of connections) {
-        await tx.postTarget.create({
-          data: {
-            postId: p.id,
-            connectionId: c.id,
-            provider: c.provider,
-            status: "scheduled",
-            scheduledFor,
-          },
-        });
-      }
-      await tx.queueItem.delete({ where: { id: item.id } });
-      return p;
-    });
-
-    await rollupPostStatus(newPost.id);
-    created++;
-  }
-
-  revalidatePath(`/app/${slug}/calendar`);
-  revalidatePath(`/app/${slug}/posts`);
-  revalidatePath(`/app/${slug}/campaign`);
-  return { ok: true, count: created };
+  });
+  if ("error" in res) return res;
+  revalidatePath(`/app/${slug}/generate`);
+  return { ok: true, jobId: res.jobId, count: count * platforms.length };
 }

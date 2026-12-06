@@ -9,6 +9,8 @@ import type { Prisma } from "@/lib/generated/prisma/client";
 import { db } from "@/lib/db";
 import { requireProject } from "@/lib/auth";
 import { deletePrefix, postPrefix } from "@/lib/r2";
+import { rerenderPost } from "@/lib/generation";
+import { SLIDE_TYPES, type Slide } from "@/lib/slides";
 
 type PostStatus = "draft" | "scheduled" | "posted" | "cancelled" | "archived";
 
@@ -110,4 +112,45 @@ export async function setPostImagesAction(
   });
   revalidatePath(`/app/${slug}/posts/${postId}`);
   return { ok: true };
+}
+
+// ─── Slide text editing + re-render ──────────────────────────────
+
+const slideValue: z.ZodType<unknown> = z.union([
+  z.string().max(2000),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  z.array(z.union([z.string().max(600), z.number(), z.boolean(), z.null(), z.array(z.union([z.string().max(600), z.boolean(), z.null()])).max(4)])).max(12),
+]);
+const slidesSchema = z
+  .array(z.object({ type: z.enum(SLIDE_TYPES) }).catchall(slideValue))
+  .min(1)
+  .max(10);
+
+/** Save edited slide text and re-render every slide with the current brand. */
+export async function updateSlidesAction(slug: string, postId: string, slides: unknown) {
+  const { user, project } = await requireProject(slug);
+  const parsed = slidesSchema.safeParse(slides);
+  if (!parsed.success) return { error: "Those slides aren't valid." };
+  try {
+    const urls = await rerenderPost(user.id, project.id, postId, parsed.data as unknown as Slide[]);
+    revalidatePath(`/app/${slug}/posts/${postId}`);
+    return { ok: true, urls };
+  } catch (e) {
+    return { error: `Render failed: ${(e as Error).message}` };
+  }
+}
+
+/** Re-render the post's slides with the brand as it is now (colors, fonts, logo). */
+export async function rerenderPostAction(slug: string, postId: string) {
+  const { user, project } = await requireProject(slug);
+  try {
+    const urls = await rerenderPost(user.id, project.id, postId);
+    if (!urls.length) return { error: "This post has no generated slides to re-render." };
+    revalidatePath(`/app/${slug}/posts/${postId}`);
+    return { ok: true, urls };
+  } catch (e) {
+    return { error: `Render failed: ${(e as Error).message}` };
+  }
 }

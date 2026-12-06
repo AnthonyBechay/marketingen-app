@@ -46,6 +46,7 @@ model Project {
   queueItems  QueueItem[]
   posts       Post[]
   connections SocialConnection[]
+  jobs        GenerationJob[]
 
   @@unique([userId, slug])
   @@index([userId])
@@ -176,7 +177,12 @@ model Post {
   topic         String
   summary       String     @db.Text @default("")
   pillar        String?
-  format        String?    // single | carousel | story | case-study
+  format        String?    // single | carousel | story | case-study | text
+  // Platform the copy and visuals were written for (null = legacy, generic).
+  platform      SocialProvider?
+  // Generation settings used (tone, length, size, language...), for re-renders.
+  options       Json?
+  jobId         String?
   caption       String     @db.Text
   // Slides as JSON array of slide objects (the spec, for re-rendering)
   slidesJson    Json
@@ -223,4 +229,25 @@ model PostTarget {
   @@unique([postId, connectionId])
   @@index([status, scheduledFor])
   @@index([postId])
+}
+
+/// One "Generate" run: N posts for one or two platforms, produced in the
+/// background so the browser doesn't have to hold a request open for minutes.
+model GenerationJob {
+  id        String   @id @default(cuid())
+  projectId String
+  status    String   @default("running") // running | done | failed
+  stage     String   @default("Starting")
+  input     Json     // GenerationRequest (+ optional schedule)
+  total     Int
+  completed Int      @default(0)
+  failed    Int      @default(0)
+  postIds   Json     @default("[]") // string[]
+  errors    Json     @default("[]") // string[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
 }

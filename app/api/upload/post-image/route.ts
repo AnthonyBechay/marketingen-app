@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { uploadObject, postPrefix } from "@/lib/r2";
+import { convertToJpeg } from "@/lib/render";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -58,18 +59,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `File too large (max ${MAX_BYTES / 1024 / 1024} MB)` }, { status: 400 });
     }
 
-    const buf = Buffer.from(await file.arrayBuffer());
-    const ext =
-      file.type === "image/png"
-        ? "png"
-        : file.type === "image/jpeg"
-          ? "jpg"
-          : file.type === "image/webp"
-            ? "webp"
-            : "gif";
+    let buf: Buffer = Buffer.from(await file.arrayBuffer());
+    // Instagram only publishes JPEG, so store every upload as JPEG.
+    if (file.type !== "image/jpeg") buf = await convertToJpeg(buf, file.type);
     const id = randomBytes(6).toString("hex");
-    const key = `${postPrefix(user.id, project.id, post.name)}/upload-${id}.${ext}`;
-    const url = await uploadObject(key, buf, file.type);
+    const key = `${postPrefix(user.id, project.id, post.name)}/upload-${id}.jpg`;
+    const url = await uploadObject(key, buf, "image/jpeg");
 
     return NextResponse.json({ url });
   } catch (e) {

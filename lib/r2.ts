@@ -37,7 +37,7 @@ export function r2PublicBaseUrl() {
 // Everything is namespaced under the user and project so the bucket
 // stays organized when browsed in the Cloudflare dashboard.
 //
-//   users/{userId}/projects/{projectId}/posts/{postName}/{file}.png
+//   users/{userId}/projects/{projectId}/posts/{postName}/{file}.jpg
 //   users/{userId}/projects/{projectId}/brand/logo-{timestamp}.{ext}
 
 export function projectPrefix(userId: string, projectId: string) {
@@ -54,11 +54,13 @@ export function r2KeyForSlide(
   postName: string,
   idx: number,
   total: number,
+  version?: string,
 ) {
+  const v = version ? `-${version}` : "";
   const fname =
     total === 1
-      ? `${postName}.png`
-      : `${postName}-slide-${String(idx + 1).padStart(2, "0")}.png`;
+      ? `${postName}${v}.jpg`
+      : `${postName}${v}-slide-${String(idx + 1).padStart(2, "0")}.jpg`;
   return `${postPrefix(userId, projectId, postName)}/${fname}`;
 }
 
@@ -86,9 +88,6 @@ export async function uploadObject(
   return `${r2PublicBaseUrl()}/${key}`;
 }
 
-export async function uploadPng(key: string, body: Buffer): Promise<string> {
-  return uploadObject(key, body, "image/png");
-}
 
 export async function deleteKeys(keys: string[]) {
   if (!keys.length) return;

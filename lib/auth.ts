@@ -53,7 +53,11 @@ export async function getCurrentUser() {
   });
   if (!session || session.expiresAt < new Date()) {
     if (session) await db.session.delete({ where: { id: session.id } }).catch(() => undefined);
-    cookieStore.delete(SESSION_COOKIE);
+    // Cookies can only be changed in actions/route handlers; during a page
+    // render this throws, so ignore it (the dead cookie is harmless).
+    try {
+      cookieStore.delete(SESSION_COOKIE);
+    } catch {}
     return null;
   }
   return session.user;

@@ -37,7 +37,7 @@ export const NEUTRAL_FONTS = {
 export function defaultBrand(name: string): Prisma.BrandUncheckedCreateWithoutProjectInput {
   // Logo text uses the project name as a sensible starting word, but the
   // user can split it into "before / highlight / after" however they like.
-  const cleaned = name.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  const cleaned = name.trim().slice(0, 32);
   return {
     name,
     tagline: "",

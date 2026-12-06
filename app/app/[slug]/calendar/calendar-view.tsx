@@ -213,18 +213,17 @@ function FillWeekButton({ slug }: { slug: string }) {
 
   function onSubmit() {
     startTransition(async () => {
-      const res = await fillWeekFromQueueAction(slug, {
-        startDate: start,
-        timeOfDay: hour,
-        count,
-      });
-      if (res?.error) {
+      // Interpret the date + time in the browser's timezone.
+      const startIso = new Date(`${start}T${hour}`).toISOString();
+      const res = await fillWeekFromQueueAction(slug, { startIso, count });
+      if ("error" in res) {
         toast.error(res.error);
         return;
       }
-      toast.success(`Generated ${res.count} posts and scheduled them.`);
+      toast.success(`Generating ${res.count} posts in the background. They land on the calendar as they finish.`, {
+        action: { label: "Watch", onClick: () => (window.location.href = `/app/${slug}/generate`) },
+      });
       setOpen(false);
-      window.location.reload();
     });
   }
 
@@ -241,8 +240,9 @@ function FillWeekButton({ slug }: { slug: string }) {
             <CalendarPlus className="w-4 h-4 text-accent" /> Fill week from queue
           </DialogTitle>
           <DialogDescription>
-            Pull the next ideas off your queue, generate posts, and schedule them across
-            consecutive days. Each post will go to all currently-connected channels.
+            Takes the next ideas from your queue, writes a version for each connected account (Instagram and/or
+            LinkedIn) and schedules one idea per day. Runs in the background; you can review and edit each post
+            before it goes out.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">

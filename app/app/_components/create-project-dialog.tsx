@@ -32,13 +32,20 @@ export function CreateProjectDialog({ children }: { children?: ReactNode }) {
         <DialogHeader>
           <DialogTitle>Create a new project</DialogTitle>
           <DialogDescription>
-            Each project has its own brand, campaign, and post history. You can have as many as you like.
+            One project per client or brand. Each has its own brand kit, campaign and posts.
           </DialogDescription>
         </DialogHeader>
         <form action={formAction} className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="name">Project name</Label>
-            <Input id="name" name="name" placeholder="e.g. bechai.ai" required autoFocus />
+            <Input id="name" name="name" placeholder="e.g. Acme Bakery" required autoFocus />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="website">Client website (optional)</Label>
+            <Input id="website" name="website" placeholder="e.g. acmebakery.com" />
+            <p className="text-xs text-muted-foreground">
+              We&apos;ll read its colors, fonts, logo and tone of voice to set up the brand for you.
+            </p>
           </div>
           {(state as { error?: string } | undefined)?.error && (
             <p className="text-sm text-destructive">{(state as { error: string }).error}</p>

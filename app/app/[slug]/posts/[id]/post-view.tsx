@@ -25,6 +25,9 @@ import {
   ImageMinus,
   ArrowLeft,
   ArrowRight,
+  RefreshCw,
+  Type as TypeIcon,
+  Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -42,8 +45,10 @@ import {
 import { ProviderGlyph } from "@/components/provider-glyph";
 import {
   deletePostAction,
+  rerenderPostAction,
   setPostImagesAction,
   updatePostCaptionAction,
+  updateSlidesAction,
 } from "../actions";
 import {
   cancelTargetAction,
@@ -90,6 +95,8 @@ export type PostViewData = {
   summary: string;
   pillar: string | null;
   format: string | null;
+  platform: "instagram" | "linkedin" | null;
+  slides: Array<Record<string, unknown>>;
   caption: string;
   imageUrls: string[];
   status: "draft" | "scheduled" | "posted" | "cancelled" | "archived";
@@ -133,6 +140,37 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
   // targets — by default, all not-yet-posted ones.
   const [scheduleTargetIds, setScheduleTargetIds] = useState<string[]>([]);
   const isStory = post.format === "story";
+  const [editSlidesOpen, setEditSlidesOpen] = useState(false);
+  const [rendering, startRender] = useTransition();
+  const captionLimit = post.platform === "linkedin" ? 3000 : 2200;
+  const hashtagCount = (caption.match(/(^|\s)#[\p{L}\p{N}_]+/gu) ?? []).length;
+
+  function onRerender() {
+    const custom = urls.length !== post.slides.length;
+    if (custom && !confirm("Re-rendering replaces the current images (including any you uploaded) with freshly rendered slides. Continue?")) return;
+    startRender(async () => {
+      const res = await rerenderPostAction(slug, post.id);
+      if ("error" in res) {
+        toast.error(res.error);
+        return;
+      }
+      setUrls(res.urls ?? []);
+      toast.success("Slides re-rendered with your current brand");
+    });
+  }
+
+  function onSaveSlides(slides: Array<Record<string, unknown>>) {
+    startRender(async () => {
+      const res = await updateSlidesAction(slug, post.id, slides);
+      if ("error" in res) {
+        toast.error(res.error);
+        return;
+      }
+      setUrls(res.urls ?? []);
+      setEditSlidesOpen(false);
+      toast.success("Slides updated");
+    });
+  }
 
   // ─── Caption edit ─────────────────────────────────────────────
   function onSaveCaption() {
@@ -206,7 +244,7 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
   }
 
   function onRemoveSlide(idx: number) {
-    if (urls.length <= 1) {
+    if (urls.length <= 1 && post.platform !== "linkedin") {
       toast.error("A post needs at least one slide");
       return;
     }
@@ -322,10 +360,11 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
       try {
         const res = await fetch(url);
         const blob = await res.blob();
+        const ext = blob.type.includes("png") ? "png" : blob.type.includes("webp") ? "webp" : "jpg";
         const fname =
           urls.length === 1
-            ? `${post.name}.png`
-            : `${post.name}-slide-${String(i + 1).padStart(2, "0")}.png`;
+            ? `${post.name}.${ext}`
+            : `${post.name}-slide-${String(i + 1).padStart(2, "0")}.${ext}`;
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
         a.download = fname;
@@ -354,6 +393,12 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
           <h2 className="text-2xl font-bold tracking-tight mb-1">{post.topic}</h2>
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-mono text-muted-foreground">{post.name}</span>
+            {post.platform && (
+              <Badge variant="outline" className="gap-1">
+                <ProviderGlyph provider={post.platform} className="w-3 h-3" />
+                {post.platform === "linkedin" ? "LinkedIn" : "Instagram"}
+              </Badge>
+            )}
             {post.pillar && <Badge variant="outline">{post.pillar}</Badge>}
             {post.format && <Badge variant="outline">{post.format}</Badge>}
             <Badge variant={POST_STATUS_META[post.status].tone}>
@@ -430,6 +475,17 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
               Slides ({urls.length})
             </h3>
             <div className="flex items-center gap-2">
+              {post.slides.length > 0 && (
+                <>
+                  <Button variant="outline" size="sm" onClick={() => setEditSlidesOpen(true)} disabled={pending || rendering}>
+                    <TypeIcon className="w-3.5 h-3.5" /> Edit text
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={onRerender} disabled={pending || rendering}>
+                    {rendering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                    Re-render
+                  </Button>
+                </>
+              )}
               <AddSlideButton
                 onPick={onAddSlide}
                 disabled={pending || urls.length >= 10}
@@ -437,7 +493,7 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
               {urls.length > 0 && (
                 <Button variant="outline" size="sm" onClick={downloadAll}>
                   <Download className="w-3.5 h-3.5" />
-                  {urls.length === 1 ? "Download PNG" : "Download all"}
+                  {urls.length === 1 ? "Download" : "Download all"}
                 </Button>
               )}
             </div>
@@ -486,6 +542,12 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
             rows={18}
             className={`font-mono text-xs ${editingCaption ? "ring-1 ring-accent/40" : ""}`}
           />
+          <div className={`text-xs font-mono flex justify-between ${caption.length > captionLimit || (post.platform !== "linkedin" && hashtagCount > 30) ? "text-destructive" : "text-muted-foreground"}`}>
+            <span>
+              {caption.length.toLocaleString()} / {captionLimit.toLocaleString()} characters
+            </span>
+            <span>{hashtagCount} hashtags</span>
+          </div>
           <Button onClick={copy} variant="outline" className="w-full">
             <Copy className="w-4 h-4" /> Copy caption
           </Button>
@@ -519,6 +581,14 @@ export function PostView({ slug, post }: { slug: string; post: PostViewData }) {
           </div>
         </div>
       </div>
+
+      <SlideTextDialog
+        open={editSlidesOpen}
+        onOpenChange={setEditSlidesOpen}
+        slides={post.slides}
+        pending={rendering}
+        onSave={onSaveSlides}
+      />
 
       <ScheduleDialog
         open={scheduleOpen}
@@ -796,6 +866,124 @@ function ChannelRow({
         )}
       </div>
     </div>
+  );
+}
+
+// ─── Slide text editor ─────────────────────────────────────────────
+// Generic form over each slide's text fields, so every slide type is
+// editable without a bespoke editor. Saving re-renders all slides.
+
+const FIELD_LABELS: Record<string, string> = {
+  headline: "Headline",
+  sub: "Subtitle",
+  badge: "Badge",
+  title: "Title",
+  desc: "Description",
+  features: "Bullet points",
+  body: "Body",
+  label: "Label",
+  button: "Button",
+  quote: "Quote",
+  author: "Author",
+  role: "Role",
+  value: "Big number",
+  context: "Context",
+  bad_label: "Old way: label",
+  bad_value: "Old way: value",
+  bad_detail: "Old way: detail",
+  good_label: "Your way: label",
+  good_value: "Your way: value",
+  good_detail: "Your way: detail",
+  lines: "Terminal lines",
+  price_value: "Price",
+  price_label: "Price label",
+};
+const SKIP_FIELDS = new Set(["type", "num", "total", "icon", "accent", "size", "swipe", "stats"]);
+
+function SlideTextDialog({
+  open,
+  onOpenChange,
+  slides,
+  pending,
+  onSave,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  slides: Array<Record<string, unknown>>;
+  pending: boolean;
+  onSave: (slides: Array<Record<string, unknown>>) => void;
+}) {
+  const [draft, setDraft] = useState(slides);
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) setDraft(slides);
+  }
+
+  function setField(i: number, key: string, value: unknown) {
+    setDraft((d) => d.map((s, j) => (j === i ? { ...s, [key]: value } : s)));
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Edit slide text</DialogTitle>
+          <DialogDescription>
+            Change any text, then save to re-render the slides. You can use &lt;br&gt; for a line break and
+            &lt;span class=&quot;hl&quot;&gt;word&lt;/span&gt; to color a word with your brand color.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="max-h-[60vh] overflow-y-auto space-y-5 pr-2">
+          {draft.map((slide, i) => (
+            <div key={i} className="card-surface p-4 space-y-3">
+              <div className="text-xs font-mono uppercase tracking-widest text-muted-foreground">
+                Slide {i + 1} · {String(slide.type).replace("_", " ")}
+              </div>
+              {Object.entries(slide)
+                .filter(([k, v]) => !SKIP_FIELDS.has(k) && (typeof v === "string" || (Array.isArray(v) && v.every((x) => typeof x === "string"))))
+                .map(([k, v]) => (
+                  <div key={k} className="space-y-1">
+                    <Label className="text-xs">{FIELD_LABELS[k] ?? k}</Label>
+                    {Array.isArray(v) ? (
+                      <Textarea
+                        rows={Math.min(6, Math.max(2, v.length))}
+                        value={(v as string[]).join("\n")}
+                        onChange={(e) => setField(i, k, e.target.value.split("\n"))}
+                        className="text-sm"
+                      />
+                    ) : String(v).length > 70 ? (
+                      <Textarea rows={3} value={String(v)} onChange={(e) => setField(i, k, e.target.value)} className="text-sm" />
+                    ) : (
+                      <Input value={String(v)} onChange={(e) => setField(i, k, e.target.value)} />
+                    )}
+                  </div>
+                ))}
+            </div>
+          ))}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() =>
+              onSave(
+                draft.map((s) =>
+                  Object.fromEntries(
+                    Object.entries(s).map(([k, v]) => [k, Array.isArray(v) && v.every((x) => typeof x === "string") ? v.filter((x) => x.trim()) : v]),
+                  ),
+                ),
+              )
+            }
+            disabled={pending}
+          >
+            {pending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+            Save and re-render
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

@@ -180,12 +180,13 @@ async function uploadImage(
     throw new Error(`Failed to fetch slide image: ${imgRes.status}`);
   }
   const buffer = Buffer.from(await imgRes.arrayBuffer());
+  const contentType = imgRes.headers.get("content-type")?.split(";")[0] || "image/jpeg";
 
   // 3. PUT the bytes to LinkedIn's upload URL. No auth header on this PUT —
   // the URL is signed.
   const upRes = await fetch(init.value.uploadUrl, {
     method: "PUT",
-    headers: { "Content-Type": "image/png" },
+    headers: { "Content-Type": contentType },
     body: buffer,
   });
   if (!upRes.ok) {
@@ -370,7 +371,7 @@ export const linkedinProvider: SocialProviderImpl = {
         // Pure text post.
         const result = await createPost(token, {
           author: authorUrn,
-          commentary: caption,
+          commentary: escapeLittleText(caption),
           visibility: "PUBLIC",
           distribution: {
             feedDistribution: "MAIN_FEED",
@@ -383,21 +384,26 @@ export const linkedinProvider: SocialProviderImpl = {
         return { ok: true, providerPostId: result.postUrn, providerUrl: result.postUrl };
       }
 
-      // Single-image post (most common). Multi-image carousels could be
-      // added with content.multiImage; for now we pick the first slide.
-      const imageUrn = await uploadImage(token, authorUrn, imageUrls[0]);
+      // One image → single-image post. 2-20 images → multi-image post
+      // (LinkedIn shows it as a swipeable grid, the closest thing to a carousel
+      // the Posts API offers for images).
+      const images = imageUrls.slice(0, 20);
+      const imageUrns: string[] = [];
+      for (const url of images) imageUrns.push(await uploadImage(token, authorUrn, url));
+      const content =
+        imageUrns.length === 1
+          ? { media: { id: imageUrns[0], title: "Post image" } }
+          : { multiImage: { images: imageUrns.map((id) => ({ id, altText: "" })) } };
       const result = await createPost(token, {
         author: authorUrn,
-        commentary: caption,
+        commentary: escapeLittleText(caption),
         visibility: "PUBLIC",
         distribution: {
           feedDistribution: "MAIN_FEED",
           targetEntities: [],
           thirdPartyDistributionChannels: [],
         },
-        content: {
-          media: { id: imageUrn, title: "Post image" },
-        },
+        content,
         lifecycleState: "PUBLISHED",
         isReshareDisabledByAuthor: false,
       });
@@ -407,3 +413,21 @@ export const linkedinProvider: SocialProviderImpl = {
     }
   },
 };
+
+/**
+ * LinkedIn's `commentary` field uses "little text" format, where
+ * | { } @ [ ] ( ) < > # \ * _ ~ are reserved. Unescaped, a caption with
+ * parentheses can be cut off at that point. Escape them all, then turn
+ * #words into LinkedIn's explicit hashtag template so they stay clickable.
+ */
+export function escapeLittleText(text: string): string {
+  const esc = (t: string) => t.replace(/[\\|{}@\[\]()<>#*_~]/g, (c) => `\\${c}`);
+  let out = "";
+  let last = 0;
+  for (const m of text.matchAll(/(^|[^\p{L}\p{N}_&])#([\p{L}\p{N}_]+)/gu)) {
+    const start = m.index! + m[1].length;
+    out += esc(text.slice(last, start)) + `{hashtag|\\#|${esc(m[2])}}`;
+    last = start + 1 + m[2].length;
+  }
+  return out + esc(text.slice(last));
+}

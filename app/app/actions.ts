@@ -10,12 +10,16 @@ import { defaultBrand, defaultCampaign } from "@/lib/defaults";
 import { deletePrefix, projectPrefix } from "@/lib/r2";
 
 const newProjectSchema = z.object({
-  name: z.string().min(2, "Name must be at least 2 characters").max(64),
+  name: z.string().trim().min(2, "Name must be at least 2 characters").max(64),
+  website: z.string().trim().max(300).optional(),
 });
 
 export async function createProjectAction(_prev: unknown, formData: FormData) {
   const user = await requireUser();
-  const parsed = newProjectSchema.safeParse({ name: formData.get("name") });
+  const parsed = newProjectSchema.safeParse({
+    name: formData.get("name"),
+    website: (formData.get("website") as string | null) || undefined,
+  });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Invalid name" };
 
   const baseSlug = slugify(parsed.data.name);
@@ -36,6 +40,10 @@ export async function createProjectAction(_prev: unknown, formData: FormData) {
   });
 
   revalidatePath("/app");
+  // With a website, go straight to the brand page and start the import.
+  if (parsed.data.website) {
+    redirect(`/app/${project.slug}/brand?website=${encodeURIComponent(parsed.data.website)}`);
+  }
   redirect(`/app/${project.slug}`);
 }
 

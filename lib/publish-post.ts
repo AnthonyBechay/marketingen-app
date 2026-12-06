@@ -189,6 +189,13 @@ export async function publishDueTargets(now = new Date()): Promise<{
   let succeeded = 0;
   let failed = 0;
   for (const t of due) {
+    // Claim the target first. If two cron runs overlap (a carousel upload can
+    // take longer than a minute), only one of them gets to publish it.
+    const claimed = await db.postTarget.updateMany({
+      where: { id: t.id, status: "scheduled" },
+      data: { status: "publishing" },
+    });
+    if (claimed.count === 0) continue;
     const result = await publishTarget(t);
     results.push({ targetId: t.id, postId: t.postId, result });
     if (result.ok) succeeded++;

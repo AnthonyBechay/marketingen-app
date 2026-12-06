@@ -1,11 +1,16 @@
 import { z } from "zod";
 import { generateStructured } from "./anthropic";
 import { ICON_NAMES, type Slide } from "./slides";
+import {
+  PLATFORM_DEFAULTS,
+  TONES,
+  type GenerationOptions,
+  type PlatformId,
+} from "./generation-options";
 
 // Schema Claude must follow (sent as a structured-output JSON schema).
 // Stats / feature tiles are objects here, not tuples: tuples aren't supported
-// by structured outputs and were a common cause of "invalid JSON" failures.
-// toRenderSlide() converts them to the tuple shape the renderer stores.
+// by structured outputs. toRenderSlide() converts them to the stored shape.
 const slideUnion = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("cover"),
@@ -13,15 +18,13 @@ const slideUnion = z.discriminatedUnion("type", [
     sub: z.string().optional(),
     badge: z.string().optional(),
     stats: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
-    swipe: z.boolean().optional(),
-    size: z.enum(["feed", "story"]).optional(),
   }),
   z.object({
     type: z.literal("numbered"),
     num: z.number(),
     total: z.number(),
     icon: z.string().optional(),
-    accent: z.enum(["blue", "green"]).optional(),
+    accent: z.enum(["primary", "secondary"]).optional(),
     title: z.string(),
     desc: z.string(),
     features: z.array(z.string()),
@@ -41,7 +44,6 @@ const slideUnion = z.discriminatedUnion("type", [
     headline: z.string(),
     sub: z.string().optional(),
     button: z.string().optional(),
-    size: z.enum(["feed", "story"]).optional(),
   }),
   z.object({
     type: z.literal("terminal"),
@@ -61,13 +63,22 @@ const slideUnion = z.discriminatedUnion("type", [
     type: z.literal("feature_grid"),
     label: z.string(),
     headline: z.string(),
-    stats: z
-      .array(z.object({ value: z.string(), label: z.string(), color: z.string().optional() }))
-      .optional(),
+    stats: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
     features: z
       .array(z.object({ title: z.string(), description: z.string(), highlight: z.boolean().optional() }))
       .optional(),
-    swipe: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("quote"),
+    quote: z.string(),
+    author: z.string(),
+    role: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("big_stat"),
+    value: z.string(),
+    label: z.string(),
+    context: z.string().optional(),
   }),
 ]);
 
@@ -78,9 +89,10 @@ export const aiPostSchema = z.object({
   pillar: z.string().optional(),
   topic: z.string(),
   summary: z.string(),
-  format: z.enum(["single", "carousel", "story", "case-study"]).optional(),
+  format: z.enum(["single", "carousel", "story", "case-study", "text"]),
   caption: z.string(),
-  slides: z.array(slideUnion).min(1),
+  alt_text: z.string().optional(),
+  slides: z.array(slideUnion),
 });
 
 /** Convert the AI's object-shaped slide into the renderer's stored shape. */
@@ -91,7 +103,7 @@ export function toRenderSlide(s: AiSlide): Slide {
   if (s.type === "feature_grid") {
     return {
       ...s,
-      stats: s.stats?.map((x) => [x.value, x.label, x.color] as [string, string, string?]),
+      stats: s.stats?.map((x) => [x.value, x.label] as [string, string]),
       features: s.features?.map((f) => [f.title, f.description, f.highlight] as [string, string, boolean?]),
     };
   }
@@ -104,6 +116,7 @@ export type GenContext = {
   brand: {
     name: string;
     tagline?: string | null;
+    domain?: string | null;
     voice: string;
     audience: string;
     anchors: Record<string, string>;
@@ -123,15 +136,71 @@ export type GenContext = {
     topic: string;
     summary: string;
     format: string | null;
+    platform?: string | null;
     status: "draft" | "scheduled" | "posted" | "cancelled" | "archived";
-    postedAt: string | null;            // ISO if posted
-    channels: string[];                  // e.g. ["instagram", "linkedin"]
+    postedAt: string | null;
+    channels: string[];
   }>;
 };
 
-function buildSystemPrompt(ctx: GenContext): string {
-  const pillars = ctx.campaign.pillars.map((p) => `  - ${p.name}: ${p.description}`).join("\n");
-  const tone = ctx.campaign.toneRules.map((r) => `  - ${r}`).join("\n");
+// ─── Platform playbooks ────────────────────────────────────────
+const PLATFORM_GUIDE: Record<PlatformId, string> = {
+  instagram: `PLATFORM: INSTAGRAM
+Copy:
+- The first line is the hook and must work on its own (Instagram cuts the caption after ~125 characters). No greeting, no "In today's post".
+- Conversational, punchy, scannable: short lines, white space between paragraphs.
+- End with a clear CTA that suits Instagram (save, share, comment a word, DM, link in bio).
+- Hashtags go on the last line, separated from the body by a blank line.
+- Max 2,200 characters.
+Visual (slides):
+- Bold and scroll-stopping: very short headlines (3-8 words), big claims, strong contrast words wrapped in <span class="hl">…</span>.
+- One idea per slide, minimal text per slide. Slide 1 must make people swipe.`,
+  linkedin: `PLATFORM: LINKEDIN
+Copy:
+- Professional, credible, insight-led. Write like an experienced operator sharing a lesson, not like an ad.
+- The first two lines (~210 characters, before "…see more") carry a sharp insight, a counter-intuitive statement or a concrete result. No clickbait, no hype words ("game-changer", "revolutionary", "unlock").
+- Short paragraphs (1-3 sentences), optionally a short list with "→" or numbers. Use concrete numbers and specifics.
+- No "link in bio" (LinkedIn has no bio links). End with a thoughtful question or a soft CTA (comment, follow, visit the website).
+- Hashtags at the very end, few and professional (CamelCase).
+- Max 3,000 characters.
+Visual (slides):
+- Clean and corporate, like a well-designed report page: precise headlines (6-12 words), sentence case, data and frameworks over hype.
+- Prefer numbered, comparison, feature_grid, big_stat, quote and case_study slides. Avoid the terminal slide unless the brand is a software company.`,
+};
+
+const LENGTH_GUIDE: Record<GenerationOptions["captionLength"], Record<PlatformId, string>> = {
+  short: { instagram: "40-80 words", linkedin: "60-120 words" },
+  medium: { instagram: "80-150 words", linkedin: "150-250 words" },
+  long: { instagram: "150-250 words", linkedin: "250-400 words" },
+};
+
+const EMOJI_GUIDE = {
+  none: "Do not use emojis.",
+  few: "Use at most 1-3 emojis, only where they add meaning.",
+  many: "Use emojis generously as visual bullets and accents.",
+};
+
+function formatRule(o: GenerationOptions, platform: PlatformId): string {
+  const n = o.slideCount;
+  switch (o.format) {
+    case "single":
+      return `FORMAT (fixed): "single" — exactly 1 slide: a cover slide (stats optional). No other slides.`;
+    case "story":
+      return `FORMAT (fixed): "story" — exactly 1 slide (cover or terminal), rendered 9:16.`;
+    case "carousel":
+      return `FORMAT (fixed): "carousel" — exactly ${n} slides. Slide 1 is a cover, slide ${n} is a cta, the middle ${n - 2} slides mix the other types.`;
+    case "case-study":
+      return `FORMAT (fixed): "case-study" — exactly ${n} slides: cover, then case_study / big_stat / quote / feature_grid slides telling a client story (problem, approach, result), then a cta.`;
+    case "text":
+      return `FORMAT (fixed): "text" — a text-only post. Return an empty slides array; put all the value in the caption.`;
+    default:
+      return `FORMAT: choose the best of "single" (1 cover slide), "carousel" (${n} slides, cover first, cta last) or "case-study" (${n} slides)${platform === "linkedin" ? ', or "text" for a pure opinion/story post' : ""}. Prefer a carousel for educational or list content.`;
+  }
+}
+
+function buildSystemPrompt(ctx: GenContext, platform: PlatformId, o: GenerationOptions): string {
+  const pillars = ctx.campaign.pillars.map((p) => `  - ${p.name}: ${p.description}`).join("\n") || "  (none set)";
+  const tone = ctx.campaign.toneRules.map((r) => `  - ${r}`).join("\n") || "  (none set)";
   const anchors = Object.entries(ctx.brand.anchors)
     .map(([k, v]) => `${k}: ${v}`)
     .join(", ");
@@ -139,123 +208,159 @@ function buildSystemPrompt(ctx: GenContext): string {
   const recent = ctx.recent.length
     ? ctx.recent
         .map((p) => {
-          const channels = p.channels.length ? ` → ${p.channels.join("+")}` : "";
-          const when = p.postedAt
-            ? ` · posted ${p.postedAt.slice(0, 10)}`
-            : p.status === "scheduled"
-              ? " · scheduled"
-              : p.status === "draft"
-                ? " · draft"
-                : "";
-          return `  - [${p.pillar ?? "?"} / ${p.format ?? "?"}${channels}${when}] ${p.topic} — ${p.summary.slice(0, 120)}`;
+          const where = p.platform ?? (p.channels.length ? p.channels.join("+") : "");
+          const when = p.postedAt ? ` · posted ${p.postedAt.slice(0, 10)}` : p.status === "scheduled" ? " · scheduled" : "";
+          return `  - [${p.pillar ?? "?"} / ${p.format ?? "?"}${where ? ` / ${where}` : ""}${when}] ${p.topic} — ${p.summary.slice(0, 120)}`;
         })
         .join("\n")
     : "  (none yet)";
-  const cta = ctx.brand.ctaDefault;
+  const hashtagCount = o.hashtags ?? PLATFORM_DEFAULTS[platform].hashtags;
+  const emojis = o.emojis ?? PLATFORM_DEFAULTS[platform].emojis;
+  const toneLine =
+    o.tone === "brand"
+      ? "Follow the brand voice below."
+      : `Tone for this post: ${TONES[o.tone]}. Keep it compatible with the brand voice below.`;
+  const cta = o.cta.trim() || ctx.brand.ctaDefault;
 
-  return `You are the marketing content generator for ${ctx.brand.name}.
+  return `You are the senior social media copywriter and art director for ${ctx.brand.name}.
 
 ABOUT THE BRAND
-${ctx.brand.name} — ${ctx.brand.tagline ?? ""}.
-Audience: ${ctx.brand.audience}
-Pricing anchors: ${anchors}
+${ctx.brand.name}${ctx.brand.tagline ? ` — ${ctx.brand.tagline}` : ""}${ctx.brand.domain ? ` (${ctx.brand.domain})` : ""}
+Audience: ${ctx.brand.audience || "(not described; infer from the brand and topic)"}
+Key facts / offers: ${anchors || "(none given; never invent prices or statistics about the brand)"}
 
 VOICE
-${ctx.brand.voice}
+${ctx.brand.voice || "(not described; be clear, confident and specific)"}
 
 CAMPAIGN
-Name: ${ctx.campaign.name}
-Goal: ${ctx.campaign.goal}
-Frequency / format mix: ${ctx.campaign.frequency} — ${ctx.campaign.formatMix}
+Name: ${ctx.campaign.name || "(unnamed)"}
+Goal: ${ctx.campaign.goal || "(not set)"}
+Format mix: ${ctx.campaign.formatMix}
 
-CONTENT PILLARS (rotate across these — don't always pick the same one):
+CONTENT PILLARS (rotate; don't repeat the pillar of the last 2-3 posts unless told to):
 ${pillars}
 
-TONE RULES:
+HOUSE RULES:
 ${tone}
 
-HASHTAG POOL (mix 6-10 of these per caption):
-${hashtags}
+${PLATFORM_GUIDE[platform]}
 
-DEFAULT CTA BUTTON TEXT: "${cta}"
+THIS POST'S SETTINGS
+- ${toneLine}
+- Language: write the caption and every slide in ${o.language}.
+- Caption length: ${LENGTH_GUIDE[o.captionLength][platform]} (hashtags not counted).
+- ${EMOJI_GUIDE[emojis]}
+- Hashtags: ${hashtagCount === 0 ? "none." : `exactly ${hashtagCount}, picked from the pool below when relevant, otherwise relevant niche tags.`}
+- CTA: "${cta}" (adapt the wording to the platform if it mentions something the platform lacks).
+- ${formatRule(o, platform)}
+${o.pillar ? `- Pillar: use "${o.pillar}".` : ""}
+${o.extra.trim() ? `- Extra instructions from the user: ${o.extra.trim()}` : ""}
 
-MEMORY — RECENT POSTS (do NOT repeat these angles, slide structures, or hooks):
+HASHTAG POOL: ${hashtags || "(empty)"}
+
+MEMORY — RECENT POSTS (do NOT repeat these angles, hooks or slide structures):
 ${recent}
 
-OUTPUT
-Fill in the response schema:
+SLIDE TYPES (text fields accept only <br>, <strong>, <em>, <span class="hl"> for the primary brand color and <span class="hl2"> for the secondary; no other HTML, no inline styles)
+- cover: {"type":"cover","headline","sub"?,"badge"?,"stats"?:[{"value","label"}] (max 3)}
+- numbered: {"type":"numbered","num","total","icon"?,"accent"?:"primary"|"secondary","title","desc","features":[2-4 short strings]} — icon from [${ICON_NAMES.join(", ")}]; alternate accents.
+- comparison: {"type":"comparison","title","bad_label","bad_value","bad_detail","good_label","good_value","good_detail"} — the old way vs the ${ctx.brand.name} way.
+- feature_grid: {"type":"feature_grid","label","headline","stats"?:[{"value","label"}] (max 4),"features"?:[{"title","description","highlight"?}] (max 4)}
+- big_stat: {"type":"big_stat","value":"73%","label","context"?} — one striking number. Only real or clearly hypothetical numbers.
+- quote: {"type":"quote","quote","author","role"?} — testimonial or expert quote; never fabricate a real person's words, use the brand or a generic persona.
+- case_study: {"type":"case_study","label","headline","body"} — a paragraph block.
+- terminal: {"type":"terminal","lines":[...],"headline","sub","price_value"?,"price_label"?} — only for software/dev brands.
+- cta: {"type":"cta","headline","sub"?,"button"?} — closing slide; button text is short.
 
-{
-  "name": "short-kebab-slug (max 60 chars)",
-  "pillar": "one of the content pillar names above",
-  "topic": "one-line topic for the campaign log",
-  "summary": "2 sentences describing what this post covers (for the campaign log)",
-  "format": "single | carousel | story | case-study",
-  "caption": "Caption — hook on line 1, 2-4 paragraphs, arrow CTA + hashtags. Reads well on Instagram and LinkedIn alike.",
-  "slides": [ <slide objects> ]
-}
+SLIDE WRITING RULES
+- Keep slide text short. Headlines: max ~12 words. Body text: max ~45 words per slide.
+- Never put the caption on the slides; slides are visual summaries.
+- Numbered slides: "num" counts the numbered slides only, "total" is how many numbered slides there are.
+- alt_text: one sentence describing the visual for accessibility.
 
-SLIDE TYPES
-
-cover — opening slide with big headline.
-  {"type":"cover", "headline":"Big bold headline (use <br>)", "sub":"optional", "badge":"optional like 'Just shipped'", "stats":[{"value":"$1K","label":"Starting"}], "swipe":true, "size":"feed"}
-  - size: "feed" (1080x1350) for carousels, "story" (1080x1920) for single-image posts.
-  - Headline can use <span class="bl">blue</span> or <span class="gn">green</span>.
-
-numbered — list item with icon, title, description, 3-4 features.
-  {"type":"numbered", "num":1, "total":5, "icon":"calendar", "accent":"blue", "title":"...", "desc":"...", "features":["...","..."]}
-  - icon: pick from [${ICON_NAMES.join(", ")}]
-  - accent: alternate "blue" and "green" between slides.
-
-comparison — bad-vs-good two-card layout.
-  {"type":"comparison", "title":"The <span class=\\"bl\\">price</span> difference", "bad_label":"Other Way", "bad_value":"$15K+", "bad_detail":"...", "good_label":"${ctx.brand.name}", "good_value":"$1K", "good_detail":"..."}
-
-cta — closing slide with big headline and a button.
-  {"type":"cta", "headline":"Ready?", "sub":"...", "button":"${cta}", "size":"feed"}
-
-terminal — fake terminal showing build process. ALWAYS story-size.
-  {"type":"terminal", "lines":["<span style=\\"color:#484f58;\\">$</span> <span style=\\"color:#10b981;\\">cmd</span>"], "headline":"...", "sub":"...", "price_value":"$1K", "price_label":"starting"}
-
-case_study — single block of body text under a label/headline.
-  {"type":"case_study", "label":"The Problem", "headline":"...", "body":"... <strong style=\\"color:#fff;\\">white-bold emphasis</strong> ..."}
-
-feature_grid — 4 stats + 4 feature tiles.
-  {"type":"feature_grid", "label":"Results", "headline":"...", "stats":[{"value":"247","label":"Items","color":"#3b82f6"}], "features":[{"title":"Title","description":"Description","highlight":false}]}
-
-FORMAT GUIDE — pick ONE based on the topic:
-- "single"     → 1 slide at 1080x1350 (4:5). One cover slide with "swipe":false. The standard feed post when you have ONE strong message and don't need a carousel. Includes stats if you have a number-driven hook.
-- "carousel"   → 5–8 slides at 1080x1350 (4:5). Open with cover, end with cta. Mix slide types (numbered, comparison, case_study, feature_grid).
-- "story"      → 1 slide at 1080x1920 (9:16). Use {"size":"story"} on cover or terminal. For build-in-public hooks and announcements.
-- "case-study" → 4–6 slides. Open cover, then case_study + feature_grid blocks, end with cta. For showing real client work.
-
-GUIDELINES
-- Pick a content pillar that hasn't been used in the last 2-3 posts.
-- Vary slide-type composition from recent posts.
-- For "single": ALWAYS set "swipe":false on the cover. No other slides.
-- Slides: at most 10 (Instagram's carousel limit).
-`;
+OUTPUT: fill the response schema. "name" is a short kebab-case slug (max 60 chars).`;
 }
 
 export async function generateAiPost(
   idea: string,
   ctx: GenContext,
-  queueMeta?: { pillar?: string | null; format?: string | null; notes?: string | null }
+  opts: {
+    platform: PlatformId;
+    options: GenerationOptions;
+    queueMeta?: { pillar?: string | null; format?: string | null; notes?: string | null };
+    angle?: string;
+    avoid?: string[];
+  },
 ): Promise<AiPost> {
+  const { platform, options, queueMeta } = opts;
   let userMsg = `Topic / idea:\n\n${idea}`;
-  if (queueMeta?.pillar) userMsg += `\n\nSuggested pillar: ${queueMeta.pillar}`;
-  if (queueMeta?.format) userMsg += `\nSuggested format: ${queueMeta.format}`;
+  if (opts.angle) userMsg += `\n\nAngle for this post: ${opts.angle}`;
+  if (queueMeta?.pillar && !options.pillar) userMsg += `\n\nSuggested pillar: ${queueMeta.pillar}`;
+  if (queueMeta?.format && options.format === "auto") userMsg += `\nSuggested format: ${queueMeta.format}`;
   if (queueMeta?.notes) userMsg += `\nNotes: ${queueMeta.notes}`;
-  userMsg += "\n\nGenerate one social post (works for Instagram + LinkedIn).";
+  if (opts.avoid?.length) {
+    userMsg += `\n\nOther posts in this same batch (make this one clearly different):\n${opts.avoid.map((a) => `- ${a}`).join("\n")}`;
+  }
+  userMsg += `\n\nWrite one ${platform === "linkedin" ? "LinkedIn" : "Instagram"} post.`;
 
   const post = await generateStructured({
-    system: buildSystemPrompt(ctx),
+    system: buildSystemPrompt(ctx, platform, options),
     user: userMsg,
     schema: aiPostSchema,
   });
-  return {
-    ...post,
-    name: post.name.slice(0, 80),
-    // Instagram caps carousels at 10 images.
-    slides: post.slides.slice(0, 10).map(toRenderSlide),
-  };
+
+  let slides = post.slides.map(toRenderSlide);
+  let format = post.format;
+  if (options.format !== "auto") format = options.format === "text" && platform === "instagram" ? "single" : options.format;
+  if (format === "text") slides = [];
+  if ((format === "single" || format === "story") && slides.length > 1) slides = slides.slice(0, 1);
+  if (format !== "text" && slides.length === 0) {
+    // Instagram needs an image; fall back to a cover built from the topic.
+    slides = [{ type: "cover", headline: post.topic }];
+  }
+  // Instagram caps carousels at 10 images.
+  slides = slides.slice(0, 10);
+  return { ...post, format, name: post.name.slice(0, 80), slides };
+}
+
+// ─── Batch planning ────────────────────────────────────────────
+const planSchema = z.object({
+  posts: z.array(
+    z.object({
+      topic: z.string(),
+      angle: z.string(),
+      pillar: z.string().optional(),
+    }),
+  ),
+});
+
+/**
+ * Plan N distinct posts for one theme so a batch doesn't produce N
+ * variations of the same post.
+ */
+export async function planBatch(
+  theme: string,
+  count: number,
+  ctx: GenContext,
+  options: GenerationOptions,
+): Promise<Array<{ topic: string; angle: string; pillar?: string }>> {
+  const pillars = ctx.campaign.pillars.map((p) => `- ${p.name}: ${p.description}`).join("\n");
+  const recent = ctx.recent.map((r) => `- ${r.topic}`).join("\n") || "(none)";
+  const { posts } = await generateStructured({
+    system: `You plan social media content for ${ctx.brand.name}. Audience: ${ctx.brand.audience || "(not described)"}. Campaign goal: ${ctx.campaign.goal || "(not set)"}.
+Content pillars:
+${pillars || "(none)"}
+Recent posts (avoid repeating):
+${recent}
+
+Return exactly ${count} post ideas. Each must have a clearly different angle (e.g. a how-to, a myth vs fact, a mistake to avoid, a client story, a number-driven insight, a behind-the-scenes, an opinion). Spread them across the pillars${options.pillar ? ` but keep them all in the "${options.pillar}" pillar` : ""}. Topics are one line each, specific, written in ${options.language}.`,
+    user: theme.trim()
+      ? `Theme for this batch:\n\n${theme}\n\nPlan ${count} posts.`
+      : `No theme given: pick the most useful topics for the campaign goal. Plan ${count} posts.`,
+    schema: planSchema,
+    maxTokens: 6000,
+  });
+  const out = posts.slice(0, count);
+  while (out.length < count) out.push({ topic: theme || "Brand update", angle: `Variation ${out.length + 1}` });
+  return out;
 }

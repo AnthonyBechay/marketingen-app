@@ -6,28 +6,43 @@ import { db } from "@/lib/db";
 import { requireProject } from "@/lib/auth";
 import { r2KeyForLogo, uploadObject } from "@/lib/r2";
 import { generateStructured } from "@/lib/anthropic";
+import { extractBrandFromWebsite, UnsafeUrlError, type WebsiteBrandKit } from "@/lib/brand-extract";
+import { renderSlideImage } from "@/lib/render";
+import { googleFontsUrl, normalizeFonts } from "@/lib/fonts";
+import type { Brand, Slide } from "@/lib/slides";
+
+const hexColor = z
+  .string()
+  .trim()
+  .regex(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i, "Colors must be hex values like #1a2b3c")
+  .transform((v) => (v.length === 4 ? `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}` : v).toLowerCase());
 
 const colorsSchema = z.object({
-  bg: z.string(),
-  primary: z.string(),
-  secondary: z.string(),
-  alert: z.string(),
-  text: z.string(),
-  muted: z.string(),
-  dim: z.string(),
+  bg: hexColor,
+  primary: hexColor,
+  secondary: hexColor,
+  alert: hexColor,
+  text: hexColor,
+  muted: hexColor,
+  dim: hexColor,
 });
 
 const fontsSchema = z.object({
-  sans: z.string(),
-  mono: z.string(),
-  googleFontsUrl: z.string(),
+  sans: z.string().trim().min(1).max(60),
+  heading: z.string().trim().max(60).optional(),
+  mono: z.string().trim().min(1).max(60),
+  googleFontsUrl: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || v.startsWith("https://fonts.googleapis.com/"), "The fonts URL must be a Google Fonts URL")
+    .optional(),
 });
 
 const brandSchema = z.object({
   name: z.string().min(1).max(64),
   tagline: z.string().max(200).optional(),
   domain: z.string().max(120).optional(),
-  logoSvg: z.string().min(20),
+  logoSvg: z.string().min(20).max(60000),
   logoImageUrl: z.string().url().nullable().optional(),
   logoTextBefore: z.string().max(32),
   logoTextHighlight: z.string().max(32),
@@ -47,11 +62,18 @@ export async function saveBrandAction(slug: string, data: unknown) {
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid brand data" };
   }
+  const fonts = {
+    ...parsed.data.fonts,
+    heading: parsed.data.fonts.heading || undefined,
+    googleFontsUrl:
+      parsed.data.fonts.googleFontsUrl ||
+      googleFontsUrl([parsed.data.fonts.heading, parsed.data.fonts.sans, parsed.data.fonts.mono]),
+  };
   await db.brand.update({
     where: { projectId: project.id },
-    data: parsed.data,
+    data: { ...parsed.data, fonts },
   });
-  revalidatePath(`/app/${slug}/brand`);
+  revalidatePath(`/app/${slug}`, "layout");
   return { ok: true };
 }
 
@@ -200,5 +222,98 @@ If the vibe doesn't imply pricing anchors or specific hashtags, still propose se
     };
   } catch (e) {
     return { error: `AI fill failed: ${(e as Error).message}` };
+  }
+}
+
+// ─── Import brand from a website ──────────────────────────────────
+
+export async function extractBrandFromWebsiteAction(
+  slug: string,
+  website: string,
+): Promise<{ ok: true; data: WebsiteBrandKit } | { error: string }> {
+  if (!website.trim() || website.length > 300) return { error: "Enter the website address." };
+  if (!process.env.ANTHROPIC_API_KEY) {
+    return { error: "ANTHROPIC_API_KEY is not set on the server. Add it to .env (locally) or Coolify, then restart." };
+  }
+  const { user, project } = await requireProject(slug);
+  const brand = await db.brand.findUnique({ where: { projectId: project.id }, select: { name: true } });
+  try {
+    const data = await extractBrandFromWebsite({
+      website,
+      brandName: brand?.name ?? project.name,
+      userId: user.id,
+      projectId: project.id,
+    });
+    return { ok: true, data };
+  } catch (e) {
+    if (e instanceof UnsafeUrlError) return { error: e.message };
+    const msg = (e as Error).message ?? "unknown error";
+    if (/net::|Timeout|timeout/.test(msg)) {
+      return { error: "Couldn't load that website (it timed out or refused the connection). Check the address and try again." };
+    }
+    console.error("[brand-extract]", e);
+    return { error: `Couldn't read the website: ${msg}` };
+  }
+}
+
+// ─── Live preview of slides with the (unsaved) brand ──────────────
+
+const previewSlides: Slide[] = [
+  {
+    type: "cover",
+    headline: "Your next post,<br><span class=\"hl\">on brand</span>",
+    sub: "Colors, fonts and logo come straight from your brand settings.",
+    badge: "Preview",
+  },
+  {
+    type: "numbered",
+    num: 1,
+    total: 3,
+    icon: "target",
+    title: "One clear idea per slide",
+    desc: "Short copy, strong hierarchy and your palette on every slide.",
+    features: ["Brand colors", "Brand fonts", "Logo on every slide"],
+  },
+];
+
+export async function previewBrandSlidesAction(
+  slug: string,
+  data: unknown,
+): Promise<{ ok: true; images: Array<{ platform: string; src: string }> } | { error: string }> {
+  await requireProject(slug);
+  const parsed = brandSchema.safeParse(data);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Invalid brand data" };
+  const b = parsed.data;
+  const brand: Brand = {
+    name: b.name,
+    domain: b.domain,
+    logoSvg: b.logoSvg,
+    logoImageUrl: b.logoImageUrl,
+    logoTextBefore: b.logoTextBefore,
+    logoTextHighlight: b.logoTextHighlight,
+    logoTextAfter: b.logoTextAfter,
+    colors: b.colors,
+    fonts: normalizeFonts({
+      ...b.fonts,
+      googleFontsUrl: b.fonts.googleFontsUrl || googleFontsUrl([b.fonts.heading, b.fonts.sans, b.fonts.mono]),
+    }),
+    ctaDefault: b.ctaDefault,
+  };
+  try {
+    const jobs = [
+      { platform: "instagram" as const, slide: previewSlides[0], index: 0 },
+      { platform: "instagram" as const, slide: previewSlides[1], index: 1 },
+      { platform: "linkedin" as const, slide: previewSlides[0], index: 0 },
+      { platform: "linkedin" as const, slide: previewSlides[1], index: 1 },
+    ];
+    const images = await Promise.all(
+      jobs.map(async (j) => {
+        const buf = await renderSlideImage(brand, j.slide, { platform: j.platform, index: j.index, total: 3 }, "jpeg");
+        return { platform: j.platform, src: `data:image/jpeg;base64,${buf.toString("base64")}` };
+      }),
+    );
+    return { ok: true, images };
+  } catch (e) {
+    return { error: `Preview failed: ${(e as Error).message}` };
   }
 }

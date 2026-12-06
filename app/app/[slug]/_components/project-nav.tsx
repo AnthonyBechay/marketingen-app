@@ -17,7 +17,7 @@ const SETUP = [
   { path: "/connections", label: "Accounts" },
 ];
 
-export function ProjectNav({ slug }: { slug: string }) {
+export function ProjectNav({ slug, incomplete = [] }: { slug: string; incomplete?: string[] }) {
   const pathname = usePathname();
   const base = `/app/${slug}`;
 
@@ -38,6 +38,9 @@ export function ProjectNav({ slug }: { slug: string }) {
         )}
       >
         {label}
+        {incomplete.includes(path) && (
+          <span className="ml-1.5 inline-block w-1.5 h-1.5 rounded-full bg-amber-500 align-middle" title="Needs setup" />
+        )}
       </Link>
     );
   }

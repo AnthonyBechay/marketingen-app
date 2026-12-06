@@ -5,6 +5,7 @@ import { requireProject } from "@/lib/auth";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatDate, cn } from "@/lib/utils";
+import { ProviderGlyph } from "@/components/provider-glyph";
 
 type SearchParams = { format?: string; status?: string };
 
@@ -14,6 +15,7 @@ const FORMAT_TABS: Array<{ key: string; label: string }> = [
   { key: "carousel", label: "Carousels" },
   { key: "story", label: "Stories" },
   { key: "case-study", label: "Case studies" },
+  { key: "text", label: "Text only" },
 ];
 
 const STATUS_TABS: Array<{ key: string; label: string }> = [
@@ -182,6 +184,11 @@ export default async function PostsPage({
                           ) : (
                             <div className="flex items-center justify-center w-full h-full text-muted-foreground">
                               <ImageIcon className="w-8 h-8" />
+                            </div>
+                          )}
+                          {p.platform && (
+                            <div className="absolute bottom-3 left-3 bg-black/80 backdrop-blur-sm rounded-full p-1.5 text-white">
+                              <ProviderGlyph provider={p.platform} className="w-3.5 h-3.5" />
                             </div>
                           )}
                           {urls.length > 1 && (

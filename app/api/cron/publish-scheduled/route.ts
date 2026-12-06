@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { timingSafeEqual } from "node:crypto";
 import { publishDueTargets } from "@/lib/publish-post";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,9 @@ async function handle(req: NextRequest) {
   }
   const auth = req.headers.get("authorization") || req.nextUrl.searchParams.get("secret");
   const got = auth?.replace(/^Bearer\s+/i, "") ?? "";
-  if (got !== expected) {
+  const a = Buffer.from(got);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

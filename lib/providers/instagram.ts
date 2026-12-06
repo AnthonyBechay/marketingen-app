@@ -267,7 +267,13 @@ export const instagramProvider: SocialProviderImpl = {
       const igUserId = connection.accountId;
       const token = connection.accessToken;
       const { imageUrls, caption, format } = input;
-      if (imageUrls.length === 0) throw new Error("No images to publish");
+      if (imageUrls.length === 0) throw new Error("Instagram posts need at least one image. This is a text-only post.");
+      const notJpeg = imageUrls.find((u) => !/\.jpe?g(\?|$)/i.test(u));
+      if (notJpeg) {
+        throw new Error(
+          "Instagram only accepts JPEG images. Re-render the slides (or re-upload the image) so they are saved as JPEG.",
+        );
+      }
 
       let mediaId: string;
       if (format === "story") {
@@ -276,7 +282,7 @@ export const instagramProvider: SocialProviderImpl = {
           media_type: "STORIES",
         });
         mediaId = await finalize(igUserId, token, id);
-      } else if (format === "single" || imageUrls.length === 1) {
+      } else if (imageUrls.length === 1) {
         const id = await createMediaContainer(igUserId, token, {
           image_url: imageUrls[0],
           caption,
@@ -300,13 +306,15 @@ export const instagramProvider: SocialProviderImpl = {
         });
         mediaId = await finalize(igUserId, token, parentId);
       }
-      return {
-        ok: true,
-        providerPostId: mediaId,
-        // The numeric media id doesn't directly form a public URL (we'd
-        // need the shortcode, which Graph doesn't surface). Leave null.
-        providerUrl: null,
-      };
+      // Best effort: ask for the public permalink so the UI can link to it.
+      let providerUrl: string | null = null;
+      try {
+        const res = await fetch(
+          `${IG_GRAPH}/${IG_API_VERSION}/${mediaId}?fields=permalink&access_token=${encodeURIComponent(token)}`,
+        );
+        if (res.ok) providerUrl = ((await res.json()) as { permalink?: string }).permalink ?? null;
+      } catch {}
+      return { ok: true, providerPostId: mediaId, providerUrl };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }

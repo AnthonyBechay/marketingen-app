@@ -1,5 +1,6 @@
 "use client";
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { contrastRatio } from "@/lib/color";
 import { toast } from "sonner";
 import {
   Save,
@@ -19,7 +20,17 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { saveBrandAction, uploadLogoAction, removeLogoAction, aiFillBrandAction, type AiBrandFill } from "./actions";
+import {
+  saveBrandAction,
+  uploadLogoAction,
+  removeLogoAction,
+  aiFillBrandAction,
+  extractBrandFromWebsiteAction,
+  previewBrandSlidesAction,
+  type AiBrandFill,
+} from "./actions";
+import type { WebsiteBrandKit } from "@/lib/brand-extract";
+import { Globe, Eye, Loader2, AlertTriangle } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -32,7 +43,7 @@ import {
 import { Wand2, Sparkles as SparklesIcon, Check } from "lucide-react";
 
 // Curated font presets — cleaner UX than asking users for a Google Fonts URL.
-const FONT_PRESETS: Record<string, { sans: string; mono: string; googleFontsUrl: string }> = {
+const FONT_PRESETS: Record<string, BrandData["fonts"]> = {
   "Inter + JetBrains Mono": {
     sans: "Inter",
     mono: "JetBrains Mono",
@@ -91,7 +102,7 @@ type BrandData = {
   logoTextHighlight: string;
   logoTextAfter: string;
   colors: { bg: string; primary: string; secondary: string; alert: string; text: string; muted: string; dim: string };
-  fonts: { sans: string; mono: string; googleFontsUrl: string };
+  fonts: { sans: string; heading?: string; mono: string; googleFontsUrl: string };
   voice: string;
   audience: string;
   anchors: Record<string, string>;
@@ -99,7 +110,15 @@ type BrandData = {
   ctaDefault: string;
 };
 
-export function BrandForm({ slug, initial }: { slug: string; initial: BrandData }) {
+export function BrandForm({
+  slug,
+  initial,
+  initialWebsite,
+}: {
+  slug: string;
+  initial: BrandData;
+  initialWebsite?: string;
+}) {
   const [data, setData] = useState<BrandData>({
     ...initial,
     tagline: initial.tagline ?? "",
@@ -153,18 +172,56 @@ export function BrandForm({ slug, initial }: { slug: string; initial: BrandData 
     update("hashtagPool", data.hashtagPool.filter((_, idx) => idx !== i));
   }
 
-  function onSave() {
+  function cleaned(d: BrandData) {
+    return {
+      ...d,
+      tagline: d.tagline || undefined,
+      domain: d.domain || undefined,
+      anchors: Object.fromEntries(Object.entries(d.anchors).filter(([k, v]) => k.trim() && v.trim())),
+      hashtagPool: d.hashtagPool.filter((h) => h.trim().length > 1),
+    };
+  }
+
+  function save(d: BrandData, message = "Brand saved") {
     startTransition(async () => {
-      const cleaned = {
-        ...data,
-        tagline: data.tagline || undefined,
-        domain: data.domain || undefined,
-        hashtagPool: data.hashtagPool.filter((h) => h.trim().length > 1),
-      };
-      const res = await saveBrandAction(slug, cleaned);
+      const res = await saveBrandAction(slug, cleaned(d));
       if (res?.error) toast.error(res.error);
-      else toast.success("Brand saved");
+      else toast.success(message);
     });
+  }
+
+  function onSave() {
+    save(data);
+  }
+
+  function applyWebsiteKit(kit: WebsiteBrandKit, parts: Record<WebsitePart, boolean>) {
+    const next: BrandData = { ...data };
+    if (parts.identity) {
+      if (kit.name) next.name = kit.name;
+      if (kit.tagline) next.tagline = kit.tagline;
+      next.domain = kit.domain;
+    }
+    if (parts.colors) next.colors = kit.colors;
+    if (parts.fonts) next.fonts = kit.fonts;
+    if (parts.logo) {
+      if (kit.logoImageUrl) next.logoImageUrl = kit.logoImageUrl;
+      if (kit.wordmark) {
+        next.logoTextBefore = kit.wordmark.before;
+        next.logoTextHighlight = kit.wordmark.highlight;
+        next.logoTextAfter = kit.wordmark.after;
+      }
+    }
+    if (parts.voice) {
+      if (kit.voice) next.voice = kit.voice;
+      if (kit.audience) next.audience = kit.audience;
+    }
+    if (parts.extras) {
+      if (kit.anchors && Object.keys(kit.anchors).length) next.anchors = kit.anchors;
+      if (kit.hashtagPool?.length) next.hashtagPool = kit.hashtagPool;
+      if (kit.ctaDefault) next.ctaDefault = kit.ctaDefault;
+    }
+    setData(next);
+    save(next, "Brand imported from the website and saved");
   }
 
   function onUploadLogo(file: File) {
@@ -208,8 +265,16 @@ export function BrandForm({ slug, initial }: { slug: string; initial: BrandData 
     toast.success("Applied AI fill — review and Save brand to commit");
   }
 
+  const contrast = contrastRatio(data.colors.text, data.colors.bg);
+
   return (
     <div className="space-y-6">
+      <WebsiteImportCard
+        slug={slug}
+        defaultUrl={initialWebsite || data.domain || ""}
+        autoStart={!!initialWebsite}
+        onApply={applyWebsiteKit}
+      />
       <AiFillBrandCard slug={slug} onApply={applyAiFill} />
 
       <Tabs defaultValue="identity">
@@ -313,7 +378,7 @@ export function BrandForm({ slug, initial }: { slug: string; initial: BrandData 
             </div>
 
             {/* Logo text composition */}
-            <Field label="Logo wordmark" hint="Text that appears next to the logo. The middle 'highlight' word renders in your primary accent color.">
+            <Field label="Logo wordmark" hint="Text shown next to the logo. The middle word renders in your primary color. Leave all three empty when your logo already contains the name.">
               <div className="grid grid-cols-3 gap-2">
                 <Input placeholder="before" value={data.logoTextBefore} onChange={(e) => update("logoTextBefore", e.target.value)} />
                 <Input placeholder="highlight" value={data.logoTextHighlight} onChange={(e) => update("logoTextHighlight", e.target.value)} />
@@ -341,7 +406,14 @@ export function BrandForm({ slug, initial }: { slug: string; initial: BrandData 
 
         {/* ─── Colors ───────────────────────────────────────────── */}
         <TabsContent value="colors">
-          <Section title="Colors" subtitle="The renderer uses these to paint every slide. Click a swatch to change it.">
+          <Section title="Colors" subtitle="The renderer uses these to paint every slide. Light and dark backgrounds both work.">
+            {contrast < 4.5 && (
+              <div className="flex items-start gap-2 text-xs rounded-md border border-amber-500/30 bg-amber-500/[0.06] p-3">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-500 flex-shrink-0 mt-0.5" />
+                Text on the background has a contrast of {contrast.toFixed(1)}:1, which is hard to read on a phone. Aim
+                for at least 7:1.
+              </div>
+            )}
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {(Object.keys(data.colors) as Array<keyof BrandData["colors"]>).map((k) => (
                 <ColorSwatch
@@ -376,24 +448,36 @@ export function BrandForm({ slug, initial }: { slug: string; initial: BrandData 
               </Select>
             </Field>
 
-            <div className="grid sm:grid-cols-2 gap-4">
-              <Field label="Sans-serif font">
+            <div className="grid sm:grid-cols-3 gap-4">
+              <Field label="Headline font" hint="Optional. Falls back to the body font.">
+                <Input
+                  value={data.fonts.heading ?? ""}
+                  onChange={(e) =>
+                    setData((d) => ({ ...d, fonts: { ...d.fonts, heading: e.target.value, googleFontsUrl: "" } }))
+                  }
+                  placeholder="e.g. Playfair Display"
+                />
+              </Field>
+              <Field label="Body font">
                 <Input
                   value={data.fonts.sans}
-                  onChange={(e) => setData((d) => ({ ...d, fonts: { ...d.fonts, sans: e.target.value } }))}
+                  onChange={(e) => setData((d) => ({ ...d, fonts: { ...d.fonts, sans: e.target.value, googleFontsUrl: "" } }))}
                   placeholder="e.g. Inter"
                 />
               </Field>
               <Field label="Monospace font">
                 <Input
                   value={data.fonts.mono}
-                  onChange={(e) => setData((d) => ({ ...d, fonts: { ...d.fonts, mono: e.target.value } }))}
+                  onChange={(e) => setData((d) => ({ ...d, fonts: { ...d.fonts, mono: e.target.value, googleFontsUrl: "" } }))}
                   placeholder="e.g. JetBrains Mono"
                 />
               </Field>
             </div>
 
-            <Field label="Google Fonts URL" hint="Auto-set by presets. Override only if loading custom fonts.">
+            <Field
+              label="Google Fonts URL"
+              hint="Built automatically from the font names when you save. Any font on fonts.google.com works."
+            >
               <Input
                 className="font-mono text-xs"
                 value={data.fonts.googleFontsUrl}
@@ -486,12 +570,224 @@ export function BrandForm({ slug, initial }: { slug: string; initial: BrandData 
         </TabsContent>
       </Tabs>
 
+      <SlidePreview slug={slug} getData={() => cleaned(data)} />
+
       <div className="sticky bottom-4 flex justify-end">
         <Button onClick={onSave} disabled={pending} size="lg" className="shadow-lg">
           <Save className="w-4 h-4" /> {pending ? "Saving..." : "Save brand"}
         </Button>
       </div>
     </div>
+  );
+}
+
+// ─── Website import ──────────────────────────────────────────────
+
+type WebsitePart = "identity" | "colors" | "fonts" | "logo" | "voice" | "extras";
+const WEBSITE_PARTS: Array<{ key: WebsitePart; label: string }> = [
+  { key: "colors", label: "Colors" },
+  { key: "fonts", label: "Fonts" },
+  { key: "logo", label: "Logo" },
+  { key: "identity", label: "Name, tagline, domain" },
+  { key: "voice", label: "Voice & audience" },
+  { key: "extras", label: "Facts, hashtags, CTA" },
+];
+
+function WebsiteImportCard({
+  slug,
+  defaultUrl,
+  autoStart,
+  onApply,
+}: {
+  slug: string;
+  defaultUrl: string;
+  autoStart: boolean;
+  onApply: (kit: WebsiteBrandKit, parts: Record<WebsitePart, boolean>) => void;
+}) {
+  const [url, setUrl] = useState(defaultUrl);
+  const [pending, startTransition] = useTransition();
+  const [kit, setKit] = useState<WebsiteBrandKit | null>(null);
+  const [parts, setParts] = useState<Record<WebsitePart, boolean>>({
+    identity: true,
+    colors: true,
+    fonts: true,
+    logo: true,
+    voice: true,
+    extras: true,
+  });
+  const started = useRef(false);
+
+  function run(target = url) {
+    if (!target.trim()) return;
+    startTransition(async () => {
+      const res = await extractBrandFromWebsiteAction(slug, target);
+      if ("error" in res) {
+        toast.error(res.error, { duration: 10000 });
+        return;
+      }
+      setKit(res.data);
+      setParts((p) => ({ ...p, logo: !!res.data.logoImageUrl || p.logo }));
+    });
+  }
+
+  useEffect(() => {
+    if (autoStart && !started.current && defaultUrl) {
+      started.current = true;
+      run(defaultUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div className="card-surface p-5 border-accent/40 bg-accent/[0.04]">
+      <div className="flex items-start gap-4">
+        <div className="w-10 h-10 rounded-xl bg-accent/15 border border-accent/30 flex items-center justify-center flex-shrink-0">
+          <Globe className="w-5 h-5 text-accent" />
+        </div>
+        <div className="flex-1 min-w-0 space-y-3">
+          <div>
+            <h3 className="font-semibold mb-1">Import from the client&apos;s website</h3>
+            <p className="text-sm text-muted-foreground">
+              Fastest way to set up a brand. We open the site, read its colors, fonts and logo, and draft the voice and
+              audience from its copy. You choose what to keep.
+            </p>
+          </div>
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              run();
+            }}
+          >
+            <Input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="e.g. acme.com"
+              className="max-w-md"
+              disabled={pending}
+            />
+            <Button type="submit" disabled={pending || !url.trim()}>
+              {pending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+              {pending ? "Reading website…" : kit ? "Read again" : "Read website"}
+            </Button>
+          </form>
+          {pending && (
+            <p className="text-xs text-muted-foreground">This takes 20 to 60 seconds: loading the site, measuring it, then asking the AI.</p>
+          )}
+
+          {kit && !pending && (
+            <div className="space-y-4 border-t border-border/60 pt-4">
+              {kit.rationale && <p className="text-sm">{kit.rationale}</p>}
+              <div className="flex flex-wrap items-center gap-4">
+                {kit.logoImageUrl && (
+                  <div
+                    className="h-14 px-3 rounded-lg border border-border flex items-center"
+                    style={{ background: kit.colors.bg }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={kit.logoImageUrl} alt="Logo" className="h-9 w-auto max-w-[200px] object-contain" />
+                  </div>
+                )}
+                <div className="flex gap-1.5">
+                  {(Object.entries(kit.colors) as Array<[string, string]>).map(([k, v]) => (
+                    <div key={k} className="text-center">
+                      <div className="w-10 h-10 rounded-md border border-border" style={{ background: v }} title={`${k} ${v}`} />
+                      <div className="text-[9px] font-mono text-muted-foreground mt-1">{k}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="text-xs">
+                  <div>
+                    <span className="text-muted-foreground">Headlines:</span> {kit.fonts.heading ?? kit.fonts.sans}
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Body:</span> {kit.fonts.sans}
+                  </div>
+                </div>
+              </div>
+              {kit.fontNote && <p className="text-xs text-muted-foreground">{kit.fontNote}</p>}
+              {kit.sitePalette.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-xs text-muted-foreground mr-1">All colors found:</span>
+                  {kit.sitePalette.map((c) => (
+                    <span key={c} className="w-5 h-5 rounded border border-border" style={{ background: c }} title={c} />
+                  ))}
+                </div>
+              )}
+              {kit.voice && (
+                <p className="text-xs text-muted-foreground">
+                  <span className="font-medium text-foreground">Voice:</span> {kit.voice}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-x-4 gap-y-2">
+                {WEBSITE_PARTS.map((p) => (
+                  <label key={p.key} className="flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={parts[p.key]}
+                      onChange={(e) => setParts((x) => ({ ...x, [p.key]: e.target.checked }))}
+                      disabled={p.key === "logo" && !kit.logoImageUrl && !kit.wordmark}
+                    />
+                    {p.label}
+                  </label>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <Button onClick={() => onApply(kit, parts)}>
+                  <Check className="w-4 h-4" /> Apply and save
+                </Button>
+                <Button variant="ghost" onClick={() => setKit(null)}>
+                  Discard
+                </Button>
+              </div>
+              {!kit.logoImageUrl && (
+                <p className="text-xs text-muted-foreground">No usable logo was found. Upload one in the Logo tab.</p>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Slide preview ───────────────────────────────────────────────
+
+function SlidePreview({ slug, getData }: { slug: string; getData: () => unknown }) {
+  const [pending, startTransition] = useTransition();
+  const [images, setImages] = useState<Array<{ platform: string; src: string }> | null>(null);
+
+  function run() {
+    startTransition(async () => {
+      const res = await previewBrandSlidesAction(slug, getData());
+      if ("error" in res) toast.error(res.error);
+      else setImages(res.images);
+    });
+  }
+
+  return (
+    <Section
+      title="Preview"
+      subtitle="See how slides look with the settings above (saved or not). Instagram uses the bold style, LinkedIn the professional one."
+    >
+      <Button type="button" variant="outline" onClick={run} disabled={pending}>
+        {pending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />}
+        {pending ? "Rendering…" : images ? "Refresh preview" : "Preview slides"}
+      </Button>
+      {images && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {images.map((img, i) => (
+            <figure key={i} className="space-y-1">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={img.src} alt={`${img.platform} preview`} className="w-full rounded-lg border border-border" />
+              <figcaption className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
+                {img.platform}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+    </Section>
   );
 }
 
